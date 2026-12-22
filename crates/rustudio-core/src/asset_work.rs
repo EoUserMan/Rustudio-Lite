@@ -12,12 +12,30 @@
 
 use std::sync::{mpsc, Arc, LazyLock, Mutex};
 
+/// Keep queued asset work bounded so opening a large place cannot accumulate
+/// an unbounded number of closures (and their captured asset buffers) in RAM.
+/// Android low-RAM devices use a tighter queue; stronger mobile devices get a
+/// little more buffering without allowing an unbounded backlog.
+fn queued_asset_jobs() -> usize {
+    // Do not let a burst of imports retain many closures and captured buffers
+    // while Android is already under memory pressure.
+    if cfg!(target_os = "android") && crate::platform::low_memory() {
+        1
+    } else if cfg!(target_os = "android") && crate::platform::android_is_low_end() {
+        3
+    } else if cfg!(any(target_os = "ios", target_os = "android")) {
+        6
+    } else {
+        64
+    }
+}
+
 type Job = Box<dyn FnOnce() + Send>;
 
 /// The pool: half the cores (at least one, at most four), shared by every
 /// cache. Decodes have their own (texture.rs `decode_async`).
-static POOL: LazyLock<Mutex<mpsc::Sender<Job>>> = LazyLock::new(|| {
-    let (tx, rx) = mpsc::channel::<Job>();
+static POOL: LazyLock<Mutex<mpsc::SyncSender<Job>>> = LazyLock::new(|| {
+    let (tx, rx) = mpsc::sync_channel::<Job>(queued_asset_jobs());
     let rx = Arc::new(Mutex::new(rx));
     let n = if cfg!(any(target_os = "ios", target_os = "android")) {
         1
@@ -84,6 +102,8 @@ pub fn spawn(job: impl FnOnce() + Send + 'static) {
     }
     #[cfg(not(target_arch = "wasm32"))]
     if let Ok(tx) = POOL.lock() {
+        // Backpressure is intentional: once the bounded queue is full, the
+        // producer waits for a worker instead of retaining more asset jobs.
         let _ = tx.send(Box::new(job));
     }
 }

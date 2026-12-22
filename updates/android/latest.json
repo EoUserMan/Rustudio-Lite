@@ -1,0 +1,11 @@
+{
+  "version": "0.11.4",
+  "version_code": 1104016,
+  "page": "https://github.com/EoUserMan/Rustudio-Lite/releases",
+  "notes": "Rustudio Lite — atualizações oficiais do projeto.",
+  "apks": {
+    "arm64-v8a": {
+      "name": "rustudio-lite-0.11.4-arm64-v8a.apk"
+    }
+  }
+}

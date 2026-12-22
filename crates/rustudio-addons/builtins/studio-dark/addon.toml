@@ -1,9 +1,9 @@
 schema = 1
 id = "rustudio.studio-dark"
-name = "Studio Dark"
+name = "EoUser Purple"
 version = "1.0.0"
 author = "RusTudio"
-description = "Default dark UI and Luau syntax theme modeled after Roblox Studio Dark."
+description = "Purple dark UI theme for Rustudio Lite, retaining the upstream Studio Dark syntax theme."
 min_rustudio = "0.8.0"
 platforms = ["desktop", "web"]
 

@@ -64,6 +64,48 @@ pub fn resident_bytes() -> Option<u64> {
     }
 }
 
+/// Conservative Android low-end classification: devices with 6 GiB RAM or less
+/// start with Rustudio Turbo enabled. This uses physical MemTotal, not Android's
+/// swap/zRAM or advertised virtual-memory expansion.
+pub const ANDROID_TURBO_RAM_LIMIT_BYTES: u64 = 6 * 1024 * 1024 * 1024;
+
+pub fn android_total_ram_bytes() -> Option<u64> {
+    #[cfg(target_os = "android")]
+    {
+        static TOTAL: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+        *TOTAL.get_or_init(|| {
+            std::fs::read_to_string("/proc/meminfo").ok()?.lines().find_map(|line| {
+                let value = line.strip_prefix("MemTotal:")?.split_whitespace().next()?.parse::<u64>().ok()?;
+                Some(value.saturating_mul(1024))
+            })
+        })
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        None
+    }
+}
+
+pub fn android_is_low_end_for(total_ram_bytes: Option<u64>) -> bool {
+    total_ram_bytes.is_some_and(|bytes| bytes <= ANDROID_TURBO_RAM_LIMIT_BYTES)
+}
+
+pub fn android_is_low_end() -> bool {
+    android_is_low_end_for(android_total_ram_bytes())
+}
+
+/// Android starts shedding optional work before the system is nearly out of
+/// memory. MemAvailable is reported in KiB and includes reclaimable caches.
+/// 384 MiB gives a 4 GB phone more reaction time than the previous 256 MiB
+/// emergency threshold without treating ordinary cache pressure as critical.
+pub const ANDROID_LOW_MEMORY_AVAILABLE_KIB: u64 = 384 * 1024;
+
+/// Pure threshold helper so the Android pressure policy can be tested without
+/// requiring a device or JNI.
+pub fn android_available_memory_is_low(available_kib: Option<u64>) -> bool {
+    available_kib.is_some_and(|available| available < ANDROID_LOW_MEMORY_AVAILABLE_KIB)
+}
+
 /// Whether the host is under physical memory pressure.
 pub fn low_memory() -> bool {
     #[cfg(windows)]
@@ -90,14 +132,14 @@ pub fn low_memory() -> bool {
     #[cfg(target_os = "linux")]
     {
         // MemAvailable includes reclaimable caches and is reported in KiB.
-        std::fs::read_to_string("/proc/meminfo")
+        let available_kib = std::fs::read_to_string("/proc/meminfo")
             .ok()
             .and_then(|info| {
                 info.lines().find_map(|line| {
                     line.strip_prefix("MemAvailable:")?.split_whitespace().next()?.parse::<u64>().ok()
                 })
-            })
-            .is_some_and(|available| available < 256 * 1024)
+            });
+        android_available_memory_is_low(available_kib)
     }
     #[cfg(target_os = "ios")]
     {
@@ -115,7 +157,7 @@ pub fn low_memory() -> bool {
                     line.strip_prefix("MemAvailable:")?.split_whitespace().next()?.parse::<u64>().ok()
                 })
             })
-            .is_some_and(|available| available < 256 * 1024)
+            .is_some_and(|available| available < ANDROID_LOW_MEMORY_AVAILABLE_KIB)
     }
     #[cfg(not(any(windows, target_os = "linux", target_os = "ios", target_os = "android")))]
     {
@@ -662,6 +704,24 @@ pub fn shared_library_names(stem: &str, versions: &[&str]) -> Vec<std::ffi::CStr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn android_memory_pressure_starts_before_emergency_headroom() {
+        assert!(android_available_memory_is_low(Some(383 * 1024)));
+        assert!(!android_available_memory_is_low(Some(384 * 1024)));
+        assert!(!android_available_memory_is_low(Some(512 * 1024)));
+        assert!(!android_available_memory_is_low(None));
+    }
+
+    #[test]
+    fn android_turbo_default_uses_physical_ram_not_virtual_ram() {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        assert!(android_is_low_end_for(Some(4 * GIB)));
+        assert!(android_is_low_end_for(Some(6 * GIB)));
+        assert!(!android_is_low_end_for(Some(8 * GIB)));
+        assert!(!android_is_low_end_for(Some(12 * GIB)));
+        assert!(!android_is_low_end_for(None));
+    }
 
     #[test]
     fn process_stats() {

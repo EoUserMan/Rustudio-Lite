@@ -4099,12 +4099,21 @@ impl AssetStore {
     fn insert_memory(&mut self, a: AssetRef, b: Arc<Vec<u8>>) {
         #[cfg(any(target_os = "ios", target_os = "android"))]
         {
-            const IOS_ASSET_MEMORY_CAP: usize = 32 << 20;
-            const IOS_ASSET_ENTRY_CAP: usize = 2 << 20;
-            if b.len() > IOS_ASSET_ENTRY_CAP {
+            const ASSET_ENTRY_CAP: usize = 2 << 20;
+            #[cfg(target_os = "android")]
+            let memory_cap = if crate::platform::low_memory() {
+                4 << 20
+            } else if crate::platform::android_is_low_end() {
+                12 << 20
+            } else {
+                32 << 20
+            };
+            #[cfg(target_os = "ios")]
+            let memory_cap = 32 << 20;
+            if b.len() > ASSET_ENTRY_CAP {
                 return;
             }
-            if self.memory_bytes.saturating_add(b.len()) > IOS_ASSET_MEMORY_CAP {
+            if self.memory_bytes.saturating_add(b.len()) > memory_cap {
                 self.trim_memory();
             }
         }
@@ -4864,12 +4873,61 @@ const UPLOAD_BUDGET_MS: f32 = 6.0;
 /// uploads wait a frame. With the mip chains made on the decode workers an
 /// upload is only a copy, so the time budget alone let a map load push
 /// hundreds of MB through the upload staging memory in a few frames.
-/// RUSTUDIO_UPLOAD_BUDGET_MB overrides it (0: no byte budget).
+/// Default texture upload budgets are scaled for mobile memory headroom.
+/// RUSTUDIO_UPLOAD_BUDGET_MB overrides the default (0: no byte budget).
 const UPLOAD_BUDGET_BYTES: usize = 16 << 20;
+
+fn default_upload_budget_bytes() -> usize {
+    #[cfg(target_os = "android")]
+    {
+        if crate::platform::android_is_low_end() {
+            return 4 << 20;
+        }
+        return 8 << 20;
+    }
+    #[cfg(target_os = "ios")]
+    {
+        return 8 << 20;
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        UPLOAD_BUDGET_BYTES
+    }
+}
+
+
+/// Adapt a texture upload ceiling from the previous frame's measured cost.
+/// The ceiling never exceeds the platform/memory cap and never falls below
+/// 256 KiB, so a large texture can still make progress over multiple frames.
+fn next_adaptive_upload_budget(current: usize, base: usize, upload_ms: f32, upload_bytes: usize) -> usize {
+    if base == usize::MAX { return base; }
+    let floor = (256 * 1024).min(base);
+    let current = current.clamp(floor, base);
+    if !upload_ms.is_finite() || upload_ms > 4.0 {
+        (current.saturating_mul(3) / 4).max(floor)
+    } else if upload_ms < 1.5 && upload_bytes < current / 2 {
+        current.saturating_add((current / 8).max(1)).min(base)
+    } else {
+        current
+    }
+}
 
 fn upload_budget_bytes() -> usize {
     static B: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *B.get_or_init(|| parse_upload_budget(std::env::var("RUSTUDIO_UPLOAD_BUDGET_MB").ok().as_deref()))
+    let configured = *B.get_or_init(|| {
+        let configured = std::env::var("RUSTUDIO_UPLOAD_BUDGET_MB").ok();
+        match configured {
+            Some(value) => parse_upload_budget(Some(&value)),
+            None => default_upload_budget_bytes(),
+        }
+    });
+    // A user override may raise the normal budget, but never bypass the
+    // emergency cap while Android reports low available memory.
+    #[cfg(target_os = "android")]
+    if crate::platform::low_memory() {
+        return configured.min(1 << 20);
+    }
+    configured
 }
 
 /// At least 1 byte: a budget of 0 would hold every texture back for good
@@ -4913,7 +4971,14 @@ fn loose_pixels_limit() -> usize {
     if crate::rustudio_settings::mobile_ui() {
         return 8 << 20;
     }
-    #[cfg(any(target_os = "ios", target_os = "android"))]
+    #[cfg(target_os = "android")]
+    {
+        if crate::platform::low_memory() {
+            return 2 << 20;
+        }
+        return if crate::platform::android_is_low_end() { 4 << 20 } else { 12 << 20 };
+    }
+    #[cfg(target_os = "ios")]
     {
         return 16 << 20;
     }
@@ -5008,14 +5073,36 @@ impl PixelSource {
 /// RAM by 1+ GiB, and thrashing expired decode results in a loop.
 const MAX_INFLIGHT_DECODES: usize = 32;
 
+#[cfg(any(target_os = "android", test))]
+fn android_max_inflight_decodes_for(low_memory: bool, low_end: bool, maximum_optimizations: bool) -> usize {
+    // The maximum profile serializes asset decoding to reduce simultaneous
+    // decompression buffers on memory-constrained devices. This trades some
+    // loading throughput for a lower peak-RAM footprint.
+    if low_memory || maximum_optimizations {
+        1
+    } else if low_end {
+        2
+    } else {
+        4
+    }
+}
+
 fn max_inflight_decodes() -> usize {
     #[cfg(target_arch = "wasm32")]
     if crate::rustudio_settings::mobile_ui() {
         return 4;
     }
-    #[cfg(any(target_os = "ios", target_os = "android"))]
+    #[cfg(target_os = "android")]
     {
-        return 6;
+        return android_max_inflight_decodes_for(
+            crate::platform::low_memory(),
+            crate::platform::android_is_low_end(),
+            crate::rustudio_settings::maximum_optimizations_active(),
+        );
+    }
+    #[cfg(target_os = "ios")]
+    {
+        return 4;
     }
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     MAX_INFLIGHT_DECODES
@@ -5046,6 +5133,9 @@ pub struct TextureCache {
     /// decoded texture was held back for the next frame by that budget.
     upload_ms: f32,
     upload_bytes: usize,
+    /// Adaptive per-frame GPU upload ceiling, learned from the previous frame.
+    /// Zero means it has not been initialized yet.
+    adaptive_upload_budget_bytes: usize,
     deferred: bool,
     decode_chan: Option<(
         std::sync::mpsc::Sender<(String, texture::Decoded)>,
@@ -5150,7 +5240,7 @@ impl TextureCache {
             },
         };
         if decoded.is_some()
-            && (self.upload_ms > UPLOAD_BUDGET_MS || self.upload_bytes >= upload_budget_bytes())
+            && (self.upload_ms > self.current_upload_budget_ms() || self.upload_bytes >= self.current_upload_budget_bytes())
             && !sync_decode()
         {
             // Over this frame's budget: upload it next frame.
@@ -5270,8 +5360,24 @@ impl TextureCache {
     /// True when this frame has already spent its texture upload budget (used to
     /// spread SurfaceAppearance composite uploads across frames).
     pub fn over_upload_budget(&self) -> bool {
-        (self.upload_ms > UPLOAD_BUDGET_MS || self.upload_bytes >= upload_budget_bytes())
+        (self.upload_ms > self.current_upload_budget_ms()
+            || self.upload_bytes >= self.current_upload_budget_bytes())
             && !sync_decode()
+    }
+
+    /// Keep uploads from stealing a whole frame on slower mobile GPUs. The
+    /// previous frame's measured upload cost gently lowers the next budget;
+    /// several cheap frames recover it toward the platform ceiling.
+    fn current_upload_budget_ms(&self) -> f32 {
+        if cfg!(any(target_os = "ios", target_os = "android")) { 4.0 } else { UPLOAD_BUDGET_MS }
+    }
+
+    fn current_upload_budget_bytes(&self) -> usize {
+        if self.adaptive_upload_budget_bytes == 0 {
+            upload_budget_bytes()
+        } else {
+            self.adaptive_upload_budget_bytes.min(upload_budget_bytes())
+        }
     }
 
     /// Mark that a composite upload was deferred to the next frame by the upload budget.
@@ -5384,6 +5490,17 @@ impl TextureCache {
         // Give arrivals several render passes to be requested; upload-budget
         // deferrals refresh their age in image(), so live textures keep waiting.
         self.decoded.retain(|_, (_, frame)| self.decode_frame - *frame <= 3);
+        let base_budget = upload_budget_bytes();
+        if self.adaptive_upload_budget_bytes == 0 {
+            self.adaptive_upload_budget_bytes = base_budget;
+        } else if base_budget != usize::MAX {
+            self.adaptive_upload_budget_bytes = next_adaptive_upload_budget(
+                self.adaptive_upload_budget_bytes,
+                base_budget,
+                self.upload_ms,
+                self.upload_bytes,
+            );
+        }
         self.upload_ms = 0.0;
         self.upload_bytes = 0;
         let mut any = std::mem::take(&mut self.deferred) | self.composing.poll();
@@ -5503,7 +5620,7 @@ impl TextureCache {
         let stale = self.stale.get(key).copied();
         match self.composing.take(key) {
             Some(Some(c)) => {
-                if self.upload_ms > UPLOAD_BUDGET_MS || self.upload_bytes >= upload_budget_bytes() {
+                if self.upload_ms > self.current_upload_budget_ms() || self.upload_bytes >= self.current_upload_budget_bytes() {
                     self.composing.put_back(key.to_string(), Some(c));
                     self.deferred = true;
                     return Composed::Pending(stale);
@@ -6460,6 +6577,26 @@ pub fn composite_over(under: Option<&Rgba>, over: Option<&Rgba>) -> Option<Rgba>
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn adaptive_upload_budget_reduces_on_slow_frames_and_recovers_slowly() {
+        let base = 8 << 20;
+        let reduced = next_adaptive_upload_budget(base, base, 6.0, base);
+        assert_eq!(reduced, base * 3 / 4);
+        let recovered = next_adaptive_upload_budget(reduced, base, 1.0, 0);
+        assert!(recovered > reduced);
+        assert!(recovered <= base);
+    }
+
+    #[test]
+    fn adaptive_upload_budget_respects_floor_and_platform_cap() {
+        let base = 1 << 20;
+        let reduced = next_adaptive_upload_budget(base, base, 20.0, base);
+        assert!(reduced >= 256 << 10);
+        assert!(reduced <= base);
+        assert_eq!(next_adaptive_upload_budget(2 << 20, base, 1.0, 0), base);
+    }
+
+    
     use super::*;
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -8112,4 +8249,28 @@ pub fn ray_triangles_normal(origin: Vec3, dir: Vec3, tris: &[[Vec3; 3]]) -> Opti
         }
     }
     best
+}
+
+
+#[cfg(test)]
+mod android_decode_budget_tests {
+    use super::android_max_inflight_decodes_for;
+
+    #[test]
+    fn maximum_optimizations_serialize_android_asset_decodes() {
+        assert_eq!(android_max_inflight_decodes_for(false, true, true), 1);
+        assert_eq!(android_max_inflight_decodes_for(false, false, true), 1);
+    }
+
+    #[test]
+    fn low_memory_always_uses_one_decode_worker() {
+        assert_eq!(android_max_inflight_decodes_for(true, false, false), 1);
+        assert_eq!(android_max_inflight_decodes_for(true, true, true), 1);
+    }
+
+    #[test]
+    fn normal_android_profiles_keep_hardware_aware_decode_budget() {
+        assert_eq!(android_max_inflight_decodes_for(false, true, false), 2);
+        assert_eq!(android_max_inflight_decodes_for(false, false, false), 4);
+    }
 }

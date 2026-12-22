@@ -25,7 +25,7 @@ public class KeepAliveService extends Service {
     private static final String TAG = "RustudioKeepAlive";
     private static final String CHANNEL_ID = "rustudio_session_keepalive";
     private static final int NOTIF_ID = 41010;
-    public static final String ACTION_STOP = "io.github.rippelz.rustudio.ACTION_STOP_KEEPALIVE";
+    public static final String ACTION_STOP = "com.eouser.rustudiolite.ACTION_STOP_KEEPALIVE";
 
     private static volatile boolean running = false;
 
