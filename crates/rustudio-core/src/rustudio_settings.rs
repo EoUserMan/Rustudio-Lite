@@ -1446,7 +1446,7 @@ pub fn turbo_default_enabled() -> bool {
 pub fn turbo_mode() -> String {
     let raw = env("RUSTUDIO_TURBO_MODE")
         .or_else(|| saved("turbo_mode").and_then(|v| v.as_str().map(str::to_owned)))
-        .unwrap_or_else(|| if turbo_default_enabled() { "automatic" } else { "off" });
+        .unwrap_or_else(|| if turbo_default_enabled() { "automatic".to_owned() } else { "off".to_owned() });
     match raw.as_str() {
         "off" | "automatic" | "balanced" | "performance" | "battery" | "maximum" => raw,
         _ => if turbo_default_enabled() { "automatic".into() } else { "off".into() },
