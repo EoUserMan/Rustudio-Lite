@@ -10,6 +10,8 @@ on:
       - "crates/rustudio-render/**"
       - "Cargo.toml"
       - "Cargo.lock"
+      - "src/update.rs"
+      - "updates/android/**"
       - ".github/workflows/android-apk.yml"
   pull_request:
     paths:
