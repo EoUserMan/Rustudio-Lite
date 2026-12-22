@@ -1,0 +1,72 @@
+name: Build Rustudio Lite APK
+
+on:
+  push:
+    paths:
+      - "tools/android/**"
+      - "crates/rustudio-addons/builtins/studio-dark/**"
+      - "crates/rustudio-android/**"
+      - "crates/rustudio-core/**"
+      - "crates/rustudio-render/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/android-apk.yml"
+  pull_request:
+    paths:
+      - "tools/android/**"
+      - "crates/rustudio-addons/builtins/studio-dark/**"
+      - "crates/rustudio-android/**"
+      - "crates/rustudio-core/**"
+      - "crates/rustudio-render/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/android-apk.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rustudio-lite-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build and verify arm64 APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust and Android target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK, NDK and build tools
+        run: |
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
+      - name: Build Rustudio Lite APK
+        run: |
+          chmod +x tools/android/build-apk.sh
+          APK_PATH="$(tools/android/build-apk.sh --arm64)"
+          echo "APK_PATH=$APK_PATH" >> "$GITHUB_ENV"
+          echo "Built: $APK_PATH"
+
+      - name: Verify application ID and APK signature
+        run: |
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK_PATH" | grep -F "package: name='com.eouser.rustudiolite'"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "$APK_PATH"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Rustudio-Lite-arm64
+          path: ${{ env.APK_PATH }}
+          if-no-files-found: error
+          retention-days: 14
