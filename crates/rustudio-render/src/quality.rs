@@ -268,7 +268,19 @@ pub fn max_auto_level() -> u8 {
             false
         },
     );
-    apply_thermal_cap(base, rustudio_core::thermal::pressure())
+    let thermal_cap = apply_thermal_cap(base, rustudio_core::thermal::pressure());
+    apply_memory_cap(thermal_cap, rustudio_core::platform::low_memory())
+}
+
+/// Proactively lower automatic scene complexity when the OS reports low
+/// available memory. This feeds the existing distance/LOD/culling profile;
+/// it does not change an explicitly selected Manual quality level.
+pub fn apply_memory_cap(base_cap: u8, low_memory: bool) -> u8 {
+    if low_memory {
+        base_cap.min(6).max(1)
+    } else {
+        base_cap.clamp(1, MAX_LEVEL)
+    }
 }
 
 /// Applies the proactive thermal quality ceiling to a platform's automatic
@@ -1142,6 +1154,16 @@ mod tests {
         // Manual High always uses full PBR (even on mobile / weak GPUs).
         assert!(!use_low_detail_path_for(None, 2.0, true));
         assert!(!use_low_detail_path_for(None, 2.0, false));
+    }
+
+    #[test]
+    fn memory_pressure_caps_automatic_lod_without_affecting_manual_mode() {
+        assert_eq!(apply_memory_cap(15, false), 15);
+        assert_eq!(apply_memory_cap(10, true), 6);
+        assert_eq!(apply_memory_cap(3, true), 3);
+        // Manual mode is represented by None and is not rewritten by this cap.
+        assert!(cap_profile(None, apply_memory_cap(15, true)).is_none());
+        assert_eq!(cap_profile(Some(Profile::at(15)), apply_memory_cap(15, true)).unwrap().level(), 6);
     }
 
     #[test]
