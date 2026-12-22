@@ -1,7 +1,8 @@
 //! Update notice: on every start, rustudio asks GitHub for the latest
 //! release. When it is newer than this build, a small notice at the top
-//! right offers it. Update downloads this platform's file, checks it against
-//! the release's SHA256SUMS, puts it in place of the running copy and asks
+//! right offers it. Desktop builds use this repository's GitHub Releases;
+//! Android builds use updates/android/latest.json in this repository. Update
+//! downloads this platform's file, verifies its checksum, and asks
 //! for a restart. A build from source (running out of a cargo `target`
 //! folder) gets `git pull` instructions instead. Dismissing the notice hides
 //! it for 12 hours. `RUSTUDIO_NO_UPDATE_CHECK=1` turns the check off;
@@ -14,12 +15,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// GitHub's latest release: never a draft or a pre-release, so a stable
-/// build is only ever offered stable releases.
-const FEED: &str = "https://api.github.com/repos/rustudio-org/rustudio/releases/latest";
-/// Android early-release beta manifest hosted on web.rustudio.org.
+/// Latest stable release published in the Rustudio Lite repository.
+const FEED: &str = "https://api.github.com/repos/EoUserMan/Rustudio-Lite/releases/latest";
+/// Android update manifest tracked in this repository (branch used for this build).
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
-const ANDROID_FEED: &str = "https://web.rustudio.org/android/latest.json";
+const ANDROID_FEED: &str = "https://raw.githubusercontent.com/EoUserMan/Rustudio-Lite/perf/android-4gb-optimizations/updates/android/latest.json";
 const SNOOZE: Duration = Duration::from_secs(12 * 3600);
 
 #[derive(Clone)]
