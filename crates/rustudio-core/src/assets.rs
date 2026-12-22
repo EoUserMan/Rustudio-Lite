@@ -4895,6 +4895,23 @@ fn default_upload_budget_bytes() -> usize {
     }
 }
 
+
+/// Adapt a texture upload ceiling from the previous frame's measured cost.
+/// The ceiling never exceeds the platform/memory cap and never falls below
+/// 256 KiB, so a large texture can still make progress over multiple frames.
+fn next_adaptive_upload_budget(current: usize, base: usize, upload_ms: f32, upload_bytes: usize) -> usize {
+    if base == usize::MAX { return base; }
+    let floor = (256 * 1024).min(base);
+    let current = current.clamp(floor, base);
+    if !upload_ms.is_finite() || upload_ms > 4.0 {
+        current.saturating_mul(3).saturating_div(4).max(floor)
+    } else if upload_ms < 1.5 && upload_bytes < current / 2 {
+        current.saturating_add((current / 8).max(1)).min(base)
+    } else {
+        current
+    }
+}
+
 fn upload_budget_bytes() -> usize {
     static B: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     let configured = *B.get_or_init(|| {
@@ -5116,6 +5133,9 @@ pub struct TextureCache {
     /// decoded texture was held back for the next frame by that budget.
     upload_ms: f32,
     upload_bytes: usize,
+    /// Adaptive per-frame GPU upload ceiling, learned from the previous frame.
+    /// Zero means it has not been initialized yet.
+    adaptive_upload_budget_bytes: usize,
     deferred: bool,
     decode_chan: Option<(
         std::sync::mpsc::Sender<(String, texture::Decoded)>,
@@ -5220,7 +5240,7 @@ impl TextureCache {
             },
         };
         if decoded.is_some()
-            && (self.upload_ms > UPLOAD_BUDGET_MS || self.upload_bytes >= upload_budget_bytes())
+            && (self.upload_ms > self.current_upload_budget_ms() || self.upload_bytes >= self.current_upload_budget_bytes())
             && !sync_decode()
         {
             // Over this frame's budget: upload it next frame.
@@ -5340,8 +5360,24 @@ impl TextureCache {
     /// True when this frame has already spent its texture upload budget (used to
     /// spread SurfaceAppearance composite uploads across frames).
     pub fn over_upload_budget(&self) -> bool {
-        (self.upload_ms > UPLOAD_BUDGET_MS || self.upload_bytes >= upload_budget_bytes())
+        (self.upload_ms > self.current_upload_budget_ms()
+            || self.upload_bytes >= self.current_upload_budget_bytes())
             && !sync_decode()
+    }
+
+    /// Keep uploads from stealing a whole frame on slower mobile GPUs. The
+    /// previous frame's measured upload cost gently lowers the next budget;
+    /// several cheap frames recover it toward the platform ceiling.
+    fn current_upload_budget_ms(&self) -> f32 {
+        if cfg!(any(target_os = "ios", target_os = "android")) { 4.0 } else { UPLOAD_BUDGET_MS }
+    }
+
+    fn current_upload_budget_bytes(&self) -> usize {
+        if self.adaptive_upload_budget_bytes == 0 {
+            upload_budget_bytes()
+        } else {
+            self.adaptive_upload_budget_bytes.min(upload_budget_bytes())
+        }
     }
 
     /// Mark that a composite upload was deferred to the next frame by the upload budget.
@@ -5454,6 +5490,17 @@ impl TextureCache {
         // Give arrivals several render passes to be requested; upload-budget
         // deferrals refresh their age in image(), so live textures keep waiting.
         self.decoded.retain(|_, (_, frame)| self.decode_frame - *frame <= 3);
+        let base_budget = upload_budget_bytes();
+        if self.adaptive_upload_budget_bytes == 0 {
+            self.adaptive_upload_budget_bytes = base_budget;
+        } else if base_budget != usize::MAX {
+            self.adaptive_upload_budget_bytes = next_adaptive_upload_budget(
+                self.adaptive_upload_budget_bytes,
+                base_budget,
+                self.upload_ms,
+                self.upload_bytes,
+            );
+        }
         self.upload_ms = 0.0;
         self.upload_bytes = 0;
         let mut any = std::mem::take(&mut self.deferred) | self.composing.poll();
@@ -5573,7 +5620,7 @@ impl TextureCache {
         let stale = self.stale.get(key).copied();
         match self.composing.take(key) {
             Some(Some(c)) => {
-                if self.upload_ms > UPLOAD_BUDGET_MS || self.upload_bytes >= upload_budget_bytes() {
+                if self.upload_ms > self.current_upload_budget_ms() || self.upload_bytes >= self.current_upload_budget_bytes() {
                     self.composing.put_back(key.to_string(), Some(c));
                     self.deferred = true;
                     return Composed::Pending(stale);
@@ -6530,6 +6577,26 @@ pub fn composite_over(under: Option<&Rgba>, over: Option<&Rgba>) -> Option<Rgba>
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn adaptive_upload_budget_reduces_on_slow_frames_and_recovers_slowly() {
+        let base = 8 << 20;
+        let reduced = next_adaptive_upload_budget(base, base, 6.0, base);
+        assert_eq!(reduced, base * 3 / 4);
+        let recovered = next_adaptive_upload_budget(reduced, base, 1.0, 0);
+        assert!(recovered > reduced);
+        assert!(recovered <= base);
+    }
+
+    #[test]
+    fn adaptive_upload_budget_respects_floor_and_platform_cap() {
+        let base = 1 << 20;
+        let reduced = next_adaptive_upload_budget(base, base, 20.0, base);
+        assert!(reduced >= 256 << 10);
+        assert!(reduced <= base);
+        assert_eq!(next_adaptive_upload_budget(2 << 20, base, 1.0, 0), base);
+    }
+
+    
     use super::*;
 
     #[cfg(not(target_arch = "wasm32"))]
