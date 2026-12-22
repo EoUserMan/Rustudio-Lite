@@ -323,6 +323,8 @@ pub const OPTS: &[Opt] = &[
     Opt { key: "fps", cat: "Performance", label: "Editor frame limit", desc: "Limits scheduled editor and playtest redraws. Display refresh matches your monitor; Unlimited runs uncapped with Low latency presentation. Input and window changes can redraw immediately.", env: "RUSTUDIO_PERF_FPS", kind: OptKind::Choice(FPS_PRESETS) },
     Opt { key: "present", cat: "Performance", label: "Presentation", desc: "Low latency shows each finished frame at the next screen refresh without waiting for one, like Studio, and paces redraws to the frame limit (the screen's refresh rate on Display refresh, or uncapped on Unlimited). Wait for vsync blocks each frame on the refresh. Applies after a restart.", env: "RUSTUDIO_PERF_PRESENT", kind: OptKind::Choice(&[("mailbox", "Low latency"), ("fifo", "Wait for vsync")]) },
     Opt { key: "idle", cat: "Performance", label: "Idle grass animation", desc: "Pauses grass animation redraws while the editor is idle.", env: "RUSTUDIO_PERF_IDLE", kind: OptKind::Choice(&[("animate", "Animate"), ("pause", "Pause when idle")]) },
+    Opt { key: "max_optimizations", cat: "Performance", label: "Maximum optimizations", desc: "Forces the lightest viewport profile: 25% 3D resolution, low shading, and expensive effects disabled. Applies immediately; visual quality is reduced.", env: "RUSTUDIO_MAX_OPTIMIZATIONS", kind: OptKind::Bool },
+    Opt { key: "auto_thermal_optimizations", cat: "Performance", label: "Boost optimizations when hot", desc: "On Android/iOS, automatically applies the maximum optimization profile at Severe or Critical thermal pressure, then restores your chosen settings as the device cools.", env: "RUSTUDIO_AUTO_THERMAL_OPTIMIZATIONS", kind: OptKind::Bool },
     Opt { key: "background", cat: "Performance", label: "Hidden window", desc: "Keeps a running playtest and Team Create going while the window is on another workspace or minimized, without drawing (as Studio does behind other windows). Pause freezes them until the window shows again.", env: "RUSTUDIO_PERF_BACKGROUND", kind: OptKind::Choice(&[("run", "Keep running"), ("pause", "Pause")]) },
     Opt {
         key: "camera_sensitivity",
@@ -1430,10 +1432,56 @@ fn choice_default(key: &str) -> Option<&'static str> {
     (key == "quality").then_some("automatic")
 }
 
+
+/// Manual maximum-performance mode, controlled by Studio Settings.
+pub fn max_optimizations() -> bool {
+    resolve_bool_opt(
+        env("RUSTUDIO_MAX_OPTIMIZATIONS").as_deref(),
+        saved("max_optimizations").as_ref(),
+        false,
+    )
+}
+
+/// Automatic thermal optimization is enabled by default on mobile platforms.
+pub fn auto_thermal_optimizations() -> bool {
+    resolve_bool_opt(
+        env("RUSTUDIO_AUTO_THERMAL_OPTIMIZATIONS").as_deref(),
+        saved("auto_thermal_optimizations").as_ref(),
+        true,
+    )
+}
+
+/// Temporarily apply the strongest lightweight viewport profile when requested
+/// manually or when mobile thermal pressure reaches Severe/Critical.
+pub fn maximum_optimizations_active() -> bool {
+    if max_optimizations() {
+        return true;
+    }
+    cfg!(any(target_os = "android", target_os = "ios"))
+        && auto_thermal_optimizations()
+        && crate::thermal::pressure() >= crate::thermal::ThermalPressure::Severe
+}
+
+fn optimization_override_value(key: &str) -> Option<&'static str> {
+    if !maximum_optimizations_active() {
+        return None;
+    }
+    match key {
+        "quality" => Some("manual"),
+        "resolution" => Some("25"),
+        "detail" => Some("low"),
+        "ssao" | "shadows" | "grass" | "bloom" => Some("off"),
+        "idle" => Some("pause"),
+        _ => None,
+    }
+}
+
 pub fn performance_choice(key: &str) -> usize {
     let o = opt(key);
     let OptKind::Choice(items) = o.kind else { return 0 };
-    let value = env(o.env)
+    let forced = optimization_override_value(key);
+    let value = forced.map(str::to_owned)
+        .or_else(|| env(o.env))
         .or_else(|| saved(key)?.as_str().map(str::to_owned))
         .or_else(|| choice_default(key).map(str::to_owned));
     items.iter().position(|(id, _)| Some(*id) == value.as_deref()).unwrap_or(0)
@@ -1449,11 +1497,13 @@ pub fn performance_value(key: &str) -> &'static str {
 
 pub fn shown(o: &Opt) -> Shown {
     match o.key {
-        key if o.cat == "Performance" => Shown::Choice(performance_choice(key)),
+        key if o.cat == "Performance" && matches!(o.kind, OptKind::Choice(_)) => Shown::Choice(performance_choice(key)),
         "script_cursor" | "vim_cursor" | "vim_insert_cursor" => Shown::Choice(performance_choice(o.key)),
         "camera_sensitivity" => Shown::Float(camera_sensitivity()),
         "play_mouse_sensitivity" => Shown::Float(play_mouse_sensitivity()),
         "camera_invert_y" => Shown::Bool(camera_invert_y()),
+        "max_optimizations" => Shown::Bool(max_optimizations()),
+        "auto_thermal_optimizations" => Shown::Bool(auto_thermal_optimizations()),
         "rotation_lock" => Shown::Choice(performance_choice("rotation_lock")),
         "virtual_mouse" => Shown::Bool(virtual_mouse_enabled()),
         "virtual_mouse_sensitivity" => Shown::Choice(performance_choice("virtual_mouse_sensitivity")),
@@ -1527,6 +1577,7 @@ pub fn bool_default(key: &str) -> bool {
             | "virtual_mouse"
             | "virtual_mouse_natural_scroll"
             | "team_create_read_only"
+            | "max_optimizations"
     )
 }
 
