@@ -64,6 +64,36 @@ pub fn resident_bytes() -> Option<u64> {
     }
 }
 
+/// Conservative Android low-end classification: devices with 6 GiB RAM or less
+/// start with Rustudio Turbo enabled. This uses physical MemTotal, not Android's
+/// swap/zRAM or advertised virtual-memory expansion.
+pub const ANDROID_TURBO_RAM_LIMIT_BYTES: u64 = 6 * 1024 * 1024 * 1024;
+
+pub fn android_total_ram_bytes() -> Option<u64> {
+    #[cfg(target_os = "android")]
+    {
+        static TOTAL: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+        *TOTAL.get_or_init(|| {
+            std::fs::read_to_string("/proc/meminfo").ok()?.lines().find_map(|line| {
+                let value = line.strip_prefix("MemTotal:")?.split_whitespace().next()?.parse::<u64>().ok()?;
+                Some(value.saturating_mul(1024))
+            })
+        })
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        None
+    }
+}
+
+pub fn android_is_low_end_for(total_ram_bytes: Option<u64>) -> bool {
+    total_ram_bytes.is_some_and(|bytes| bytes <= ANDROID_TURBO_RAM_LIMIT_BYTES)
+}
+
+pub fn android_is_low_end() -> bool {
+    android_is_low_end_for(android_total_ram_bytes())
+}
+
 /// Android starts shedding optional work before the system is nearly out of
 /// memory. MemAvailable is reported in KiB and includes reclaimable caches.
 /// 384 MiB gives a 4 GB phone more reaction time than the previous 256 MiB
