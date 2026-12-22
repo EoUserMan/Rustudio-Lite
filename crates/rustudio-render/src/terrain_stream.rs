@@ -495,7 +495,7 @@ impl ChunkStreamer {
         let backlog = self.desired_queue.len().saturating_add(self.dirty.len());
         let backlog_ratio = backlog as f32 / self.budget.max_chunks.max(1) as f32;
 
-        let mut target = if pressure >= 0.94 {
+        let mut target: f32 = if pressure >= 0.94 {
             0.30
         } else if pressure >= 0.86 {
             0.45
