@@ -64,6 +64,18 @@ pub fn resident_bytes() -> Option<u64> {
     }
 }
 
+/// Android starts shedding optional work before the system is nearly out of
+/// memory. MemAvailable is reported in KiB and includes reclaimable caches.
+/// 384 MiB gives a 4 GB phone more reaction time than the previous 256 MiB
+/// emergency threshold without treating ordinary cache pressure as critical.
+pub const ANDROID_LOW_MEMORY_AVAILABLE_KIB: u64 = 384 * 1024;
+
+/// Pure threshold helper so the Android pressure policy can be tested without
+/// requiring a device or JNI.
+pub fn android_available_memory_is_low(available_kib: Option<u64>) -> bool {
+    available_kib.is_some_and(|available| available < ANDROID_LOW_MEMORY_AVAILABLE_KIB)
+}
+
 /// Whether the host is under physical memory pressure.
 pub fn low_memory() -> bool {
     #[cfg(windows)]
@@ -90,14 +102,14 @@ pub fn low_memory() -> bool {
     #[cfg(target_os = "linux")]
     {
         // MemAvailable includes reclaimable caches and is reported in KiB.
-        std::fs::read_to_string("/proc/meminfo")
+        let available_kib = std::fs::read_to_string("/proc/meminfo")
             .ok()
             .and_then(|info| {
                 info.lines().find_map(|line| {
                     line.strip_prefix("MemAvailable:")?.split_whitespace().next()?.parse::<u64>().ok()
                 })
-            })
-            .is_some_and(|available| available < 256 * 1024)
+            });
+        android_available_memory_is_low(available_kib)
     }
     #[cfg(target_os = "ios")]
     {
@@ -661,6 +673,16 @@ pub fn shared_library_names(stem: &str, versions: &[&str]) -> Vec<std::ffi::CStr
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn android_memory_pressure_starts_before_emergency_headroom() {
+        assert!(android_available_memory_is_low(Some(383 * 1024)));
+        assert!(!android_available_memory_is_low(Some(384 * 1024)));
+        assert!(!android_available_memory_is_low(Some(512 * 1024)));
+        assert!(!android_available_memory_is_low(None));
+    }
+
     use super::*;
 
     #[test]
