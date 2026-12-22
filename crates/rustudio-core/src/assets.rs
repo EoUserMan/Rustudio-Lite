@@ -4904,7 +4904,7 @@ fn next_adaptive_upload_budget(current: usize, base: usize, upload_ms: f32, uplo
     let floor = (256 * 1024).min(base);
     let current = current.clamp(floor, base);
     if !upload_ms.is_finite() || upload_ms > 4.0 {
-        current.saturating_mul(3).saturating_div(4).max(floor)
+        (current.saturating_mul(3) / 4).max(floor)
     } else if upload_ms < 1.5 && upload_bytes < current / 2 {
         current.saturating_add((current / 8).max(1)).min(base)
     } else {
