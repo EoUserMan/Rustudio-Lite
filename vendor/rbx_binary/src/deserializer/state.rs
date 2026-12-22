@@ -49,12 +49,12 @@ pub(super) struct DeserializerState<'db, R> {
     /// mutable + immutable aliasing when reading Content and Ref properties.
     instance_key_by_ref: HashMap<i32, InstanceKey>,
 
-    /// All of the instances known by the deserializer.
+    /// Builders are retained by original index until their class's PROP group
+    /// is complete, then moved into the DOM and replaced with empty builders.
     instances: Vec<Instance>,
 
-    /// Referents for all of the instances with no parent, in order they appear
-    /// in the file.
-    root_instance_refs: Vec<i32>,
+    /// The class whose PROP chunks are currently being decoded.
+    active_prop_type_id: Option<u32>,
 
     /// Contains a set of unknown type IDs that we've encountered so far while
     /// deserializing this file. We use this map in order to ensure we only
@@ -79,6 +79,8 @@ struct TypeInfo<'db> {
     /// (rustudio: populated incrementally per `PROP` chunk to avoid a multi-GB
     /// peak during deserialization of 1M+ instance places).
     template_entries: Vec<(Ustr, Variant)>,
+    /// True after this class's builders have been inserted into the DOM.
+    flushed: bool,
 
     /// Canonical property keys already written onto instances of this class,
     /// so a second chunk or migration targeting the same key falls back to
@@ -89,7 +91,6 @@ struct TypeInfo<'db> {
 /// A key into an array of instances which also contains the instance ref
 /// to sidestep mutable + immutable aliasing.
 struct InstanceKey {
-    key: usize,
     referent: Ref,
 }
 
@@ -97,11 +98,8 @@ struct InstanceKey {
 /// instance. Incrementally built up by the deserializer as we decode different
 /// chunks.
 struct Instance {
-    /// A work-in-progress builder that will be used to construct this instance.
+    /// A work-in-progress builder moved into the DOM when its class is complete.
     builder: InstanceBuilder,
-
-    /// Document-defined IDs for the children of this instance.
-    children: Vec<i32>,
 }
 
 /// Properties may be serialized under different names or types than
@@ -379,7 +377,7 @@ impl<'db, R: Read> DeserializerState<'db, R> {
             type_infos,
             instance_key_by_ref,
             instances,
-            root_instance_refs: Vec::new(),
+            active_prop_type_id: None,
             unknown_type_ids: HashSet::new(),
         })
     }
@@ -465,7 +463,6 @@ impl<'db, R: Read> DeserializerState<'db, R> {
             let replaced_referent = self.instance_key_by_ref.insert(
                 referent,
                 InstanceKey {
-                    key: start + key,
                     referent: builder.referent(),
                 },
             );
@@ -475,10 +472,7 @@ impl<'db, R: Read> DeserializerState<'db, R> {
                 return Err(InnerError::DuplicateReferent { referent });
             };
 
-            self.instances.push(Instance {
-                builder,
-                children: Vec::new(),
-            });
+            self.instances.push(Instance { builder });
         }
         let end = self.instances.len();
 
@@ -489,6 +483,7 @@ impl<'db, R: Read> DeserializerState<'db, R> {
                 instances: start..end,
                 class_descriptor,
                 template_entries: Vec::new(),
+                flushed: false,
                 written_keys: HashSet::new(),
             },
         );
@@ -506,13 +501,25 @@ impl<'db, R: Read> DeserializerState<'db, R> {
         let type_id = chunk.read_le_u32()?;
         let prop_name = chunk.read_string()?;
 
-        let (type_name, instances_range, class_descriptor) = {
+        // PROP chunks are grouped by type ID. When the stream advances to the
+        // next class, the previous class's builders can be moved into the DOM.
+        if self.active_prop_type_id != Some(type_id) {
+            if let Some(previous_type_id) = self.active_prop_type_id.replace(type_id) {
+                self.flush_type_instances(previous_type_id);
+            }
+        }
+
+        let (type_name, instances_range, class_descriptor, flushed) = {
             let ti = self
                 .type_infos
                 .get(&type_id)
                 .ok_or(InnerError::InvalidTypeId { type_id })?;
-            (ti.type_name, ti.instances.clone(), ti.class_descriptor)
+            (ti.type_name, ti.instances.clone(), ti.class_descriptor, ti.flushed)
         };
+
+        if flushed {
+            return Err(InnerError::InvalidTypeId { type_id });
+        }
 
         // PROP chunks that contain no type byte are ignored by Roblox. This can
         // happen when a new type is introduced.
@@ -1620,6 +1627,8 @@ rbx-dom may require changes to fully support this property. Please open an issue
 
     #[profiling::function]
     pub(super) fn decode_prnt_chunk(&mut self, mut chunk: &[u8]) -> Result<(), InnerError> {
+        self.flush_pending_instances();
+
         let version = chunk.read_u8()?;
 
         if version != 0 {
@@ -1636,13 +1645,15 @@ rbx-dom may require changes to fully support this property. Please open an issue
         let subjects = chunk.read_referent_array(number_objects as usize)?;
         let parents = chunk.read_referent_array(number_objects as usize)?;
 
+        let root_ref = self.tree.root_ref();
         for (id, parent_ref) in subjects.zip(parents) {
-            if parent_ref == -1 {
-                self.root_instance_refs.push(id);
+            let subject = self.instance_key_by_ref[&id].referent;
+            let parent = if parent_ref == -1 {
+                root_ref
             } else {
-                let instance_key = self.instance_key_by_ref[&parent_ref].key;
-                self.instances[instance_key].children.push(id);
-            }
+                self.instance_key_by_ref[&parent_ref].referent
+            };
+            self.tree.transfer_within(subject, parent);
         }
 
         Ok(())
@@ -1659,59 +1670,56 @@ rbx-dom may require changes to fully support this property. Please open an issue
         Ok(())
     }
 
-    /// Combines together all the decoded information to build and emplace
-    /// instances in our tree.
+    /// Move a completed class into the DOM once its PROP group is finished.
+    fn flush_type_instances(&mut self, type_id: u32) {
+        let (range, template_entries) = {
+            let Some(type_info) = self.type_infos.get_mut(&type_id) else {
+                return;
+            };
+            if type_info.flushed {
+                return;
+            }
+            type_info.flushed = true;
+            (
+                type_info.instances.clone(),
+                core::mem::take(&mut type_info.template_entries),
+            )
+        };
+
+        if !template_entries.is_empty() {
+            let template = rbx_dom_weak::PropTemplate::from_pairs(template_entries);
+            for instance in &mut self.instances[range.clone()] {
+                instance.builder.attach_shared_template(template.clone());
+            }
+        }
+
+        let root_ref = self.tree.root_ref();
+        let instances = &mut self.instances;
+        let tree = &mut self.tree;
+        for instance in &mut instances[range] {
+            let builder = core::mem::replace(&mut instance.builder, InstanceBuilder::empty());
+            tree.insert(root_ref, builder);
+        }
+    }
+
+    /// Flush classes without PROP chunks too, then leave no active class.
+    fn flush_pending_instances(&mut self) {
+        let type_ids: Vec<u32> = self
+            .type_infos
+            .iter()
+            .filter_map(|(&type_id, info)| (!info.flushed).then_some(type_id))
+            .collect();
+        for type_id in type_ids {
+            self.flush_type_instances(type_id);
+        }
+        self.active_prop_type_id = None;
+    }
+
+    /// All instances have been inserted incrementally and PRNT has established
+    /// their final parent/child relationships.
     #[profiling::function]
     pub(super) fn finish(mut self) -> WeakDom {
-        log::trace!("Constructing tree from deserialized data");
-
-        // Attach each class's streaming shared PropTemplate directly onto its
-        // builders before moving them into WeakDom.
-        for type_info in self.type_infos.values_mut() {
-            if !type_info.template_entries.is_empty() {
-                let entries = core::mem::take(&mut type_info.template_entries);
-                let template = rbx_dom_weak::PropTemplate::from_pairs(entries);
-                for inst in &mut self.instances[type_info.instances.clone()] {
-                    inst.builder.attach_shared_template(template.clone());
-                }
-            }
-        }
-        self.type_infos.clear();
-        self.type_infos.shrink_to_fit();
-
-        // Track all the instances we need to construct. Order of construction
-        // is important to preserve for both determinism and sometimes
-        // functionality of models we handle.
-        let mut instances_to_construct = VecDeque::new();
-
-        // Any instance with a parent of -1 will be at the top level of the
-        // tree. Because of the way rbx_dom_weak generally works, we need to
-        // start at the top of the tree to begin construction.
-        let root_ref = self.tree.root_ref();
-        for &referent in &self.root_instance_refs {
-            instances_to_construct.push_back((referent, root_ref));
-        }
-
-        // Ensure we hit the global ustr lock array only once
-        let empty_ustr = Ustr::default();
-
-        while let Some((referent, parent_ref)) = instances_to_construct.pop_front() {
-            // We need to drain the instances Vec in a random order without
-            // disturbing the indices. Replace each instance with an impostor!
-            // We guarantee this is done once by removing the key from `instance_key_by_ref`.
-            let instance_key = self.instance_key_by_ref.remove(&referent).unwrap().key;
-            let impostor = Instance {
-                builder: InstanceBuilder::new(empty_ustr),
-                children: Vec::new(),
-            };
-            let instance = core::mem::replace(&mut self.instances[instance_key], impostor);
-            let id = self.tree.insert(parent_ref, instance.builder);
-
-            for referent in instance.children {
-                instances_to_construct.push_back((referent, id));
-            }
-        }
-
+        self.flush_pending_instances();
         self.tree
     }
 }
