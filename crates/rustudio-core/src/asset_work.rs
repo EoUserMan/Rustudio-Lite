@@ -12,12 +12,17 @@
 
 use std::sync::{mpsc, Arc, LazyLock, Mutex};
 
+/// Keep queued asset work bounded so opening a large place cannot accumulate
+/// an unbounded number of closures (and their captured asset buffers) in RAM.
+/// Android uses a smaller queue because it typically has one worker and less RAM.
+const QUEUED_ASSET_JOBS: usize = if cfg!(any(target_os = "ios", target_os = "android")) { 8 } else { 64 };
+
 type Job = Box<dyn FnOnce() + Send>;
 
 /// The pool: half the cores (at least one, at most four), shared by every
 /// cache. Decodes have their own (texture.rs `decode_async`).
-static POOL: LazyLock<Mutex<mpsc::Sender<Job>>> = LazyLock::new(|| {
-    let (tx, rx) = mpsc::channel::<Job>();
+static POOL: LazyLock<Mutex<mpsc::SyncSender<Job>>> = LazyLock::new(|| {
+    let (tx, rx) = mpsc::sync_channel::<Job>(QUEUED_ASSET_JOBS);
     let rx = Arc::new(Mutex::new(rx));
     let n = if cfg!(any(target_os = "ios", target_os = "android")) {
         1
@@ -84,6 +89,8 @@ pub fn spawn(job: impl FnOnce() + Send + 'static) {
     }
     #[cfg(not(target_arch = "wasm32"))]
     if let Ok(tx) = POOL.lock() {
+        // Backpressure is intentional: once the bounded queue is full, the
+        // producer waits for a worker instead of retaining more asset jobs.
         let _ = tx.send(Box::new(job));
     }
 }
