@@ -1477,9 +1477,13 @@ pub fn maximum_optimizations_active() -> bool {
     if max_optimizations() || turbo_mode() == "maximum" {
         return true;
     }
+    if !auto_thermal_optimizations() {
+        return false;
+    }
+    let thermal_pressure = crate::thermal::pressure() >= crate::thermal::ThermalPressure::Severe;
+    let android_memory_pressure = cfg!(target_os = "android") && crate::platform::low_memory();
     cfg!(any(target_os = "android", target_os = "ios"))
-        && auto_thermal_optimizations()
-        && crate::thermal::pressure() >= crate::thermal::ThermalPressure::Severe
+        && (thermal_pressure || android_memory_pressure)
 }
 
 fn optimization_override_value(key: &str) -> Option<&'static str> {
@@ -1492,7 +1496,10 @@ fn optimization_override_value(key: &str) -> Option<&'static str> {
     let thermal_max = cfg!(any(target_os = "android", target_os = "ios"))
         && auto_thermal_optimizations()
         && crate::thermal::pressure() >= crate::thermal::ThermalPressure::Severe;
-    let max = max_optimizations() || mode == "maximum" || thermal_max;
+    let memory_max = cfg!(target_os = "android")
+        && auto_thermal_optimizations()
+        && crate::platform::low_memory();
+    let max = max_optimizations() || mode == "maximum" || thermal_max || memory_max;
     if !turbo_active && !max {
         return None;
     }
