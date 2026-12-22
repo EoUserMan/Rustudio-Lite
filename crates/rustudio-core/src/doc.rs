@@ -3824,34 +3824,35 @@ impl Document {
         Ok(dom)
     }
 
-    pub fn open(path: &Path) -> Result<Self, String> {
-        let (kind, _) = Self::kind_for(path)
-            .ok_or("unsupported file type (use .rbxl, .rbxlx, .rbxm or .rbxmx)")?;
+    /// Decodes a Roblox place or model file. Ordinary binary files are read
+    /// incrementally by the binary deserializer; XML and signed binaries use
+    /// the compatibility decoder, which needs the complete byte buffer.
+    pub fn decode_file(path: &Path) -> Result<WeakDom, String> {
         let mut file = std::fs::File::open(path)
             .map_err(|e| format!("{}: {e}", path.display()))?;
         let file_len = file.metadata().map_err(|e| format!("{}: {e}", path.display()))?.len();
 
-        // Most binary Roblox places have no HASH/SIGN trailer chunks. Decode
-        // those straight from a buffered file reader instead of keeping a
-        // second full-size Vec<u8> beside the decoded DOM. XML and signed
-        // binaries retain the established compatibility path below.
         let mut probe = [0u8; 4096];
         let probe_len = file.read(&mut probe)
             .map_err(|e| format!("{}: {e}", path.display()))?;
         file.seek(SeekFrom::Start(0))
             .map_err(|e| format!("{}: {e}", path.display()))?;
         let is_plain_binary = probe[..probe_len].starts_with(b"<roblox!");
-        let mut dom = if is_plain_binary && !binary_has_signature_chunks(&mut file, file_len) {
-            crate::load_trace::mark(&format!("place read streaming ({:.1} MB)", file_len as f64 / 1e6));
-            decode_binary_reader(BufReader::new(file))?
+        if is_plain_binary && !binary_has_signature_chunks(&mut file, file_len) {
+            crate::load_trace::mark(&format!("file read streaming ({:.1} MB)", file_len as f64 / 1e6));
+            decode_binary_reader(BufReader::new(file))
         } else {
             drop(file);
             let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-            crate::load_trace::mark(&format!("place read ({:.1} MB)", bytes.len() as f64 / 1e6));
-            let dom = Self::decode(&bytes)?;
-            drop(bytes);
-            dom
-        };
+            crate::load_trace::mark(&format!("file read ({:.1} MB)", bytes.len() as f64 / 1e6));
+            Self::decode(&bytes)
+        }
+    }
+
+    pub fn open(path: &Path) -> Result<Self, String> {
+        let (kind, _) = Self::kind_for(path)
+            .ok_or("unsupported file type (use .rbxl, .rbxlx, .rbxm or .rbxmx)")?;
+        let mut dom = Self::decode_file(path)?;
         #[cfg(any(target_os = "android", target_os = "ios"))]
         {
             dom.share_properties();
