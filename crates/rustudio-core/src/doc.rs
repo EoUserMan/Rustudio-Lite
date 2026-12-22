@@ -3838,7 +3838,12 @@ impl Document {
         file.seek(SeekFrom::Start(0))
             .map_err(|e| format!("{}: {e}", path.display()))?;
         let is_plain_binary = probe[..probe_len].starts_with(b"<roblox!");
-        if is_plain_binary && !binary_has_signature_chunks(&mut file, file_len) {
+        let has_signature_chunks = binary_has_signature_chunks(&mut file, file_len);
+        // The scanner seeks over chunk payloads; rewind before handing the
+        // same file handle to the streaming deserializer.
+        file.seek(SeekFrom::Start(0))
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        if is_plain_binary && !has_signature_chunks {
             crate::load_trace::mark(&format!("file read streaming ({:.1} MB)", file_len as f64 / 1e6));
             decode_binary_reader(BufReader::new(file))
         } else {
