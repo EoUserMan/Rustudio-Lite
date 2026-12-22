@@ -3831,6 +3831,11 @@ impl Document {
         let mut file = std::fs::File::open(path)
             .map_err(|e| format!("{}: {e}", path.display()))?;
         let file_len = file.metadata().map_err(|e| format!("{}: {e}", path.display()))?.len();
+        let extension = path.extension().and_then(|e| e.to_str()).unwrap_or("unknown");
+        log::info!(
+            target: "rustudio::load",
+            "Opening place/model input: extension={extension}, bytes={file_len}"
+        );
 
         let mut probe = [0u8; 4096];
         let probe_len = file.read(&mut probe)
@@ -3855,10 +3860,17 @@ impl Document {
                 .map_err(|e| format!("{}: {e}", path.display()))?;
             if !has_signature_chunks {
                 crate::load_trace::mark(&format!("file read streaming binary ({:.1} MB)", file_len as f64 / 1e6));
-                return decode_binary_reader(BufReader::new(file));
+                log::info!(target: "rustudio::load", "Binary streaming decode started");
+                let decoded = decode_binary_reader(BufReader::new(file));
+                match &decoded {
+                    Ok(_) => log::info!(target: "rustudio::load", "Binary streaming decode completed"),
+                    Err(error) => log::error!(target: "rustudio::load", "Binary streaming decode failed: {error}"),
+                }
+                return decoded;
             }
         } else if is_xml {
             crate::load_trace::mark(&format!("file read streaming XML ({:.1} MB)", file_len as f64 / 1e6));
+            log::info!(target: "rustudio::load", "XML streaming decode started");
             match rbx_xml::from_reader(
                 BufReader::new(file),
                 rbx_xml::DecodeOptions::new().reflection_database(db()),
@@ -3879,9 +3891,15 @@ impl Document {
 
         // Signed binaries and non-standard XML use the compatibility decoder.
         // This path intentionally retains the existing repair behavior.
+        log::warn!(target: "rustudio::load", "Using compatibility decoder for signed/non-standard input");
         let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         crate::load_trace::mark(&format!("file read compatibility ({:.1} MB)", bytes.len() as f64 / 1e6));
-        Self::decode(&bytes)
+        let decoded = Self::decode(&bytes);
+        match &decoded {
+            Ok(_) => log::info!(target: "rustudio::load", "Compatibility decode completed"),
+            Err(error) => log::error!(target: "rustudio::load", "Compatibility decode failed: {error}"),
+        }
+        decoded
     }
 
     pub fn open(path: &Path) -> Result<Self, String> {
