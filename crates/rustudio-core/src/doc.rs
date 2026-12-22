@@ -1,7 +1,7 @@
 //! The open document: a Roblox DOM plus undo/redo, selection and the edit
 //! operations every panel and tool goes through.
 
-use std::io::Cursor;
+use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use crate::time::{Duration, Instant};
 
@@ -3827,10 +3827,31 @@ impl Document {
     pub fn open(path: &Path) -> Result<Self, String> {
         let (kind, _) = Self::kind_for(path)
             .ok_or("unsupported file type (use .rbxl, .rbxlx, .rbxm or .rbxmx)")?;
-        let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        crate::load_trace::mark(&format!("place read ({:.1} MB)", bytes.len() as f64 / 1e6));
-        let mut dom = Self::decode(&bytes)?;
-        drop(bytes);
+        let mut file = std::fs::File::open(path)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        let file_len = file.metadata().map_err(|e| format!("{}: {e}", path.display()))?.len();
+
+        // Most binary Roblox places have no HASH/SIGN trailer chunks. Decode
+        // those straight from a buffered file reader instead of keeping a
+        // second full-size Vec<u8> beside the decoded DOM. XML and signed
+        // binaries retain the established compatibility path below.
+        let mut probe = [0u8; 4096];
+        let probe_len = file.read(&mut probe)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        file.seek(SeekFrom::Start(0))
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        let is_plain_binary = probe[..probe_len].starts_with(b"<roblox!");
+        let mut dom = if is_plain_binary && !binary_has_signature_chunks(&mut file, file_len) {
+            crate::load_trace::mark(&format!("place read streaming ({:.1} MB)", file_len as f64 / 1e6));
+            decode_binary_reader(BufReader::new(file))?
+        } else {
+            drop(file);
+            let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            crate::load_trace::mark(&format!("place read ({:.1} MB)", bytes.len() as f64 / 1e6));
+            let dom = Self::decode(&bytes)?;
+            drop(bytes);
+            dom
+        };
         #[cfg(any(target_os = "android", target_os = "ios"))]
         {
             dom.share_properties();
@@ -7820,6 +7841,12 @@ mod studio_defaults_tests {
         }
         signed.extend_from_slice(&bin[end_pos..]);
 
+        assert!(!binary_has_signature_chunks(&mut Cursor::new(bin.as_slice()), bin.len() as u64));
+        assert!(binary_has_signature_chunks(&mut Cursor::new(signed.as_slice()), signed.len() as u64));
+        let streamed = decode_binary_reader(Cursor::new(bin.as_slice()))
+            .expect("ordinary binary places must decode from a reader");
+        assert_eq!(streamed.root().children().len(), 1);
+
         let decoded = Document::decode(&signed).expect("binary .rbxm with HASH/SIGN chunks must decode");
         let child = decoded.root().children().first().copied().expect("decoded model must have child");
         let inst = decoded.get_by_ref(child).unwrap();
@@ -7964,6 +7991,59 @@ fn parse_xml_char_ref(bytes: &[u8], start: usize) -> Option<(usize, bool)> {
         pos += 1;
     }
     None
+}
+
+/// Scans binary chunk headers without loading their payloads. A malformed or
+/// incomplete stream returns true so callers use the established buffered
+/// decoder and preserve its error reporting.
+fn binary_has_signature_chunks<R: Read + Seek>(reader: &mut R, file_len: u64) -> bool {
+    if file_len < 32 || reader.seek(SeekFrom::Start(32)).is_err() {
+        return true;
+    }
+    loop {
+        let pos = match reader.stream_position() {
+            Ok(pos) => pos,
+            Err(_) => return true,
+        };
+        if pos.checked_add(16).is_none_or(|end| end > file_len) {
+            return true;
+        }
+        let mut header = [0u8; 16];
+        if reader.read_exact(&mut header).is_err() {
+            return true;
+        }
+        let compressed = u32::from_le_bytes(header[4..8].try_into().unwrap()) as u64;
+        let len = u32::from_le_bytes(header[8..12].try_into().unwrap()) as u64;
+        let payload_len = if compressed == 0 { len } else { compressed };
+        let Some(next) = pos.checked_add(16).and_then(|p| p.checked_add(payload_len)) else {
+            return true;
+        };
+        if next > file_len {
+            return true;
+        }
+        if &header[..4] == b"HASH" || &header[..4] == b"SIGN" {
+            return true;
+        }
+        if &header[..4] == b"END\\0" {
+            return false;
+        }
+        if reader.seek(SeekFrom::Start(next)).is_err() {
+            return true;
+        }
+    }
+}
+
+/// Decodes an ordinary binary place directly from a reader. This path is only
+/// used after the caller has verified that no unsupported signature chunks
+/// need to be filtered out.
+fn decode_binary_reader<R: Read>(reader: R) -> Result<WeakDom, String> {
+    let mut dom = rbx_binary::Deserializer::new()
+        .reflection_database(db())
+        .deserialize(reader)
+        .map_err(|e| e.to_string())?;
+    crate::asset_import::restore_imports(&mut dom);
+    normalize_color3_types_in_place(&mut dom);
+    Ok(dom)
 }
 
 /// Strips Roblox `HASH` and `SIGN` chunks from a binary `.rbxm`/`.rbxl` buffer
