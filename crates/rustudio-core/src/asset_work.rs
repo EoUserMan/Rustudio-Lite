@@ -17,10 +17,14 @@ use std::sync::{mpsc, Arc, LazyLock, Mutex};
 /// Android low-RAM devices use a tighter queue; stronger mobile devices get a
 /// little more buffering without allowing an unbounded backlog.
 fn queued_asset_jobs() -> usize {
-    if cfg!(target_os = "android") && crate::platform::android_is_low_end() {
-        4
+    // Do not let a burst of imports retain many closures and captured buffers
+    // while Android is already under memory pressure.
+    if cfg!(target_os = "android") && crate::platform::low_memory() {
+        1
+    } else if cfg!(target_os = "android") && crate::platform::android_is_low_end() {
+        3
     } else if cfg!(any(target_os = "ios", target_os = "android")) {
-        8
+        6
     } else {
         64
     }
