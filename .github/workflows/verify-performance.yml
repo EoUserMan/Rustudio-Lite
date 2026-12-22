@@ -1,0 +1,46 @@
+name: Verify performance changes
+
+on:
+  push:
+    paths:
+      - "crates/rustudio-core/**"
+      - "crates/rustudio-render/**"
+      - "src/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/verify-performance.yml"
+  pull_request:
+    paths:
+      - "crates/rustudio-core/**"
+      - "crates/rustudio-render/**"
+      - "src/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-performance-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Core tests and app compile
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Test document decoding and core
+        run: cargo test -p rustudio-core
+
+      - name: Check editor compilation
+        run: cargo check -p rustudio
