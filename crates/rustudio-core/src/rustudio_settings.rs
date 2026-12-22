@@ -324,6 +324,7 @@ pub const OPTS: &[Opt] = &[
     Opt { key: "present", cat: "Performance", label: "Presentation", desc: "Low latency shows each finished frame at the next screen refresh without waiting for one, like Studio, and paces redraws to the frame limit (the screen's refresh rate on Display refresh, or uncapped on Unlimited). Wait for vsync blocks each frame on the refresh. Applies after a restart.", env: "RUSTUDIO_PERF_PRESENT", kind: OptKind::Choice(&[("mailbox", "Low latency"), ("fifo", "Wait for vsync")]) },
     Opt { key: "idle", cat: "Performance", label: "Idle grass animation", desc: "Pauses grass animation redraws while the editor is idle.", env: "RUSTUDIO_PERF_IDLE", kind: OptKind::Choice(&[("animate", "Animate"), ("pause", "Pause when idle")]) },
     Opt { key: "max_optimizations", cat: "Performance", label: "Maximum optimizations", desc: "Forces the lightest viewport profile: 25% 3D resolution, low shading, and expensive effects disabled. Applies immediately; visual quality is reduced.", env: "RUSTUDIO_MAX_OPTIMIZATIONS", kind: OptKind::Bool },
+    Opt { key: "turbo_mode", cat: "Performance", label: "Rustudio Turbo", desc: "Adaptive performance profiles for mobile devices. Automatic starts enabled on low-end phones (6 GiB RAM or less) and disabled on stronger devices. You can override it here.", env: "RUSTUDIO_TURBO_MODE", kind: OptKind::Choice(&[("off", "Off"), ("automatic", "Automatic"), ("balanced", "Balanced"), ("performance", "Performance"), ("battery", "Battery saver"), ("maximum", "Maximum")]) },
     Opt { key: "auto_thermal_optimizations", cat: "Performance", label: "Boost optimizations when hot", desc: "On Android/iOS, automatically applies the maximum optimization profile at Severe or Critical thermal pressure, then restores your chosen settings as the device cools.", env: "RUSTUDIO_AUTO_THERMAL_OPTIMIZATIONS", kind: OptKind::Bool },
     Opt { key: "background", cat: "Performance", label: "Hidden window", desc: "Keeps a running playtest and Team Create going while the window is on another workspace or minimized, without drawing (as Studio does behind other windows). Pause freezes them until the window shows again.", env: "RUSTUDIO_PERF_BACKGROUND", kind: OptKind::Choice(&[("run", "Keep running"), ("pause", "Pause")]) },
     Opt {
@@ -1399,6 +1400,7 @@ pub fn weak_gpu() -> bool {
 /// A Performance/Interface Choice row's default when nothing is saved or set.
 fn choice_default(key: &str) -> Option<&'static str> {
     match key {
+        "turbo_mode" => return Some(if turbo_default_enabled() { "automatic" } else { "off" }),
         "vim_cursor" => return Some("block"),
         "rotation_lock" => return Some("auto"),
         "virtual_mouse_sensitivity" | "virtual_mouse_scroll_speed" => return Some("1.0x"),
@@ -1433,6 +1435,24 @@ fn choice_default(key: &str) -> Option<&'static str> {
 }
 
 
+/// True when the device should receive Turbo by default. Android classification
+/// uses physical RAM; iOS keeps its existing low-memory classification.
+pub fn turbo_default_enabled() -> bool {
+    (cfg!(target_os = "android") && (crate::platform::android_is_low_end() || weak_gpu()))
+        || (cfg!(target_os = "ios") && crate::platform::ios_is_low_ram())
+}
+
+/// Selected Turbo mode (environment > saved > hardware-aware default).
+pub fn turbo_mode() -> String {
+    let raw = env("RUSTUDIO_TURBO_MODE")
+        .or_else(|| saved("turbo_mode").and_then(|v| v.as_str().map(str::to_owned)))
+        .unwrap_or_else(|| if turbo_default_enabled() { "automatic" } else { "off" });
+    match raw.as_str() {
+        "off" | "automatic" | "balanced" | "performance" | "battery" | "maximum" => raw,
+        _ => if turbo_default_enabled() { "automatic".into() } else { "off".into() },
+    }
+}
+
 /// Manual maximum-performance mode, controlled by Studio Settings.
 pub fn max_optimizations() -> bool {
     resolve_bool_opt(
@@ -1454,7 +1474,7 @@ pub fn auto_thermal_optimizations() -> bool {
 /// Temporarily apply the strongest lightweight viewport profile when requested
 /// manually or when mobile thermal pressure reaches Severe/Critical.
 pub fn maximum_optimizations_active() -> bool {
-    if max_optimizations() {
+    if max_optimizations() || turbo_mode() == "maximum" {
         return true;
     }
     cfg!(any(target_os = "android", target_os = "ios"))
@@ -1463,19 +1483,45 @@ pub fn maximum_optimizations_active() -> bool {
 }
 
 fn optimization_override_value(key: &str) -> Option<&'static str> {
-    if !maximum_optimizations_active() {
+    let mode = turbo_mode();
+    let turbo_active = match mode.as_str() {
+        "automatic" => turbo_default_enabled(),
+        "off" => false,
+        _ => true,
+    };
+    let thermal_max = cfg!(any(target_os = "android", target_os = "ios"))
+        && auto_thermal_optimizations()
+        && crate::thermal::pressure() >= crate::thermal::ThermalPressure::Severe;
+    let max = max_optimizations() || mode == "maximum" || thermal_max;
+    if !turbo_active && !max {
         return None;
     }
     // Explicit per-setting environment overrides remain authoritative.
     if !opt(key).env.is_empty() && env(opt(key).env).is_some() {
         return None;
     }
-    match key {
-        "quality" => Some("manual"),
-        "resolution" => Some("25"),
-        "detail" => Some("low"),
-        "ssao" | "shadows" | "grass" | "bloom" => Some("off"),
-        "idle" => Some("pause"),
+    if max {
+        return match key {
+            "quality" => Some("manual"),
+            "resolution" => Some("25"),
+            "detail" => Some("low"),
+            "ssao" | "shadows" | "grass" | "bloom" => Some("off"),
+            "idle" => Some("pause"),
+            _ => None,
+        };
+    }
+    match (mode.as_str(), key) {
+        ("automatic" | "balanced", "resolution") => Some("50"),
+        ("automatic" | "balanced", "ssao") => Some("off"),
+        ("automatic" | "balanced", "shadows" | "grass") => Some("reduced"),
+        ("performance", "resolution") => Some("33"),
+        ("performance", "detail") => Some("low"),
+        ("performance", "ssao" | "bloom") => Some("off"),
+        ("performance", "shadows" | "grass") => Some("reduced"),
+        ("battery", "resolution") => Some("50"),
+        ("battery", "ssao" | "bloom") => Some("off"),
+        ("battery", "shadows" | "grass") => Some("off"),
+        ("battery", "idle") => Some("pause"),
         _ => None,
     }
 }
@@ -1507,6 +1553,7 @@ pub fn shown(o: &Opt) -> Shown {
         "play_mouse_sensitivity" => Shown::Float(play_mouse_sensitivity()),
         "camera_invert_y" => Shown::Bool(camera_invert_y()),
         "max_optimizations" => Shown::Bool(max_optimizations()),
+        "turbo_mode" => Shown::Choice(performance_choice("turbo_mode")),
         "auto_thermal_optimizations" => Shown::Bool(auto_thermal_optimizations()),
         "rotation_lock" => Shown::Choice(performance_choice("rotation_lock")),
         "virtual_mouse" => Shown::Bool(virtual_mouse_enabled()),
