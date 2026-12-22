@@ -148,6 +148,8 @@ pub struct ChunkStreamer {
     /// Smoothed multiplier for per-frame streaming work. Drops immediately under
     /// residency pressure and recovers gradually to avoid upload bursts.
     adaptive_batch_scale: f32,
+    /// EWMA of this stream planner's CPU time (milliseconds), sampled per frame.
+    plan_cost_ema_ms: f32,
 }
 
 impl ChunkStreamer {
@@ -171,6 +173,7 @@ impl ChunkStreamer {
             max_resident_dist: 0.0,
             evict_scratch: Vec::new(),
             adaptive_batch_scale: 1.0,
+            plan_cost_ema_ms: 0.0,
         }
     }
 
@@ -202,6 +205,7 @@ impl ChunkStreamer {
         self.max_resident_dist = 0.0;
         self.evict_scratch.clear();
         self.adaptive_batch_scale = 1.0;
+        self.plan_cost_ema_ms = 0.0;
     }
 
     /// Replaces the entire candidate set (new place or full terrain rebuild).
@@ -491,7 +495,7 @@ impl ChunkStreamer {
         let backlog = self.desired_queue.len().saturating_add(self.dirty.len());
         let backlog_ratio = backlog as f32 / self.budget.max_chunks.max(1) as f32;
 
-        let target = if pressure >= 0.94 {
+        let mut target = if pressure >= 0.94 {
             0.30
         } else if pressure >= 0.86 {
             0.45
@@ -505,6 +509,17 @@ impl ChunkStreamer {
             1.0
         };
 
+        // CPU-time feedback is a second independent guard: if planning itself
+        // has become expensive, reduce the next frame's batch even when GPU
+        // residency still has headroom.
+        if self.plan_cost_ema_ms >= 6.0 {
+            target = target.min(0.35);
+        } else if self.plan_cost_ema_ms >= 4.0 {
+            target = target.min(0.50);
+        } else if self.plan_cost_ema_ms >= 2.5 {
+            target = target.min(0.75);
+        }
+
         // Fast reaction downward; slow recovery upward prevents oscillation
         // when camera movement repeatedly fills and empties the residency set.
         self.adaptive_batch_scale = if target < self.adaptive_batch_scale {
@@ -517,10 +532,24 @@ impl ChunkStreamer {
         scaled.clamp(1, base.max(1).saturating_mul(2))
     }
 
+    /// Measures planning cost around the streaming step and feeds it back to
+    /// the next frame's Adaptive Stream Governor.
+    pub fn plan_step(&mut self, cam: Vec3, sync_all: bool) -> StreamPlan {
+        let started = std::time::Instant::now();
+        let plan = self.plan_step_inner(cam, sync_all);
+        let measured_ms = started.elapsed().as_secs_f32() * 1000.0;
+        self.plan_cost_ema_ms = if self.plan_cost_ema_ms <= 0.0 {
+            measured_ms
+        } else {
+            self.plan_cost_ema_ms * 0.80 + measured_ms * 0.20
+        };
+        plan
+    }
+
     /// Computes evictions and the next batch of chunks to mesh for `cam`.
     /// When `sync_all` is true (deterministic/test mode), plans up to the full
     /// budget in one batch.
-    pub fn plan_step(&mut self, cam: Vec3, sync_all: bool) -> StreamPlan {
+    fn plan_step_inner(&mut self, cam: Vec3, sync_all: bool) -> StreamPlan {
         let mut plan = StreamPlan::default();
         if self.candidates.is_empty() {
             if !self.resident.is_empty() {
@@ -1790,6 +1819,29 @@ mod tests {
         }
         assert!(recovered > 100);
         assert!(recovered <= 150);
+    }
+
+
+    #[test]
+    fn adaptive_stream_governor_reduces_batches_when_planning_cost_rises() {
+        let mut s = ChunkStreamer::new(StreamBudget {
+            max_chunks: 100,
+            max_bytes: 1_000_000,
+            first_frame_batch: 100,
+            per_frame_batch: 100,
+            eager_small_limit: 4,
+        });
+        s.desired_queue.resize(500, [0, 0, 0]);
+        s.plan_cost_ema_ms = 5.0;
+        assert_eq!(s.adaptive_batch_limit(100), 50);
+
+        s.plan_cost_ema_ms = 1.0;
+        // With headroom and backlog, the controller is allowed to ramp back up.
+        let mut batch = 0;
+        for _ in 0..20 {
+            batch = s.adaptive_batch_limit(100);
+        }
+        assert!(batch > 100);
     }
 
 }
