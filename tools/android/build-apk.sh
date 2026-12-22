@@ -178,11 +178,16 @@ mkdir -p \
     "$STAGE/res/mipmap-xhdpi" \
     "$STAGE/res/mipmap-xxhdpi" \
     "$STAGE/res/mipmap-xxxhdpi"
-cp "$ROOT/assets/icons/rustudio-48.png"  "$STAGE/res/mipmap-mdpi/ic_launcher.png"
-cp "$ROOT/assets/icons/rustudio-64.png"  "$STAGE/res/mipmap-hdpi/ic_launcher.png"
-cp "$ROOT/assets/icons/rustudio-128.png" "$STAGE/res/mipmap-xhdpi/ic_launcher.png"
-cp "$ROOT/assets/icons/rustudio-128.png" "$STAGE/res/mipmap-xxhdpi/ic_launcher.png"
-cp "$ROOT/assets/icons/rustudio-256.png" "$STAGE/res/mipmap-xxxhdpi/ic_launcher.png"
+# Use the exact Rustudio Lite logo supplied by the project owner.
+# Android will scale this high-resolution square PNG for each density bucket.
+LAUNCHER_ICON="$ROOT/assets/icons/rustudio-lite-original.png"
+if [ ! -s "$LAUNCHER_ICON" ]; then
+    echo "Rustudio Lite launcher icon is missing: $LAUNCHER_ICON" >&2
+    exit 1
+fi
+for DENSITY in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
+    cp "$LAUNCHER_ICON" "$STAGE/res/mipmap-$DENSITY/ic_launcher.png"
+done
 
 # 4. Stage bundled runtime resources (extracted on launch by RustudioActivity).
 cp "$ROOT/api-dump.json" "$STAGE/assets/resources/api-dump.json"
