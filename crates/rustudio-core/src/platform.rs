@@ -683,8 +683,6 @@ mod tests {
         assert!(!android_available_memory_is_low(None));
     }
 
-    use super::*;
-
     #[test]
     fn process_stats() {
         if cfg!(any(target_os = "linux", target_os = "macos")) {
