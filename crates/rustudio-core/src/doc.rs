@@ -7853,6 +7853,26 @@ mod studio_defaults_tests {
             .expect("ordinary binary places must decode from a reader");
         assert_eq!(streamed.root().children().len(), 1);
 
+        let temp_path = std::env::temp_dir().join(format!(
+            "rustudio-stream-{}-{}.rbxl",
+            std::process::id(),
+            crate::time::SystemTime::now()
+                .duration_since(crate::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::write(&temp_path, &bin).expect("write ordinary binary fixture");
+        let from_file = Document::decode_file(&temp_path)
+            .expect("ordinary binary place files must use the streaming file path");
+        std::fs::remove_file(&temp_path).expect("remove ordinary binary fixture");
+        assert_eq!(from_file.root().children().len(), 1);
+
+        std::fs::write(&temp_path, &signed).expect("write signed binary fixture");
+        let from_signed_file = Document::decode_file(&temp_path)
+            .expect("signed binary place files must retain the compatibility path");
+        std::fs::remove_file(&temp_path).expect("remove signed binary fixture");
+        assert_eq!(from_signed_file.root().children().len(), 1);
+
         let decoded = Document::decode(&signed).expect("binary .rbxm with HASH/SIGN chunks must decode");
         let child = decoded.root().children().first().copied().expect("decoded model must have child");
         let inst = decoded.get_by_ref(child).unwrap();
