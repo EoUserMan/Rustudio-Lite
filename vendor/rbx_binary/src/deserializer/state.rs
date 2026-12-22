@@ -88,8 +88,7 @@ struct TypeInfo<'db> {
     written_keys: HashSet<Ustr>,
 }
 
-/// A key into an array of instances which also contains the instance ref
-/// to sidestep mutable + immutable aliasing.
+/// The DOM referent corresponding to a document-defined binary referent.
 struct InstanceKey {
     referent: Ref,
 }
@@ -456,7 +455,7 @@ impl<'db, R: Read> DeserializerState<'db, R> {
         };
 
         let start = self.instances.len();
-        for (key, referent) in referents.enumerate() {
+        for referent in referents {
             let builder =
                 InstanceBuilder::with_property_capacity(type_name.as_str(), initial_cap);
 
