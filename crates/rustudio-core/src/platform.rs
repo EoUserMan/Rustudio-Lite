@@ -127,7 +127,7 @@ pub fn low_memory() -> bool {
                     line.strip_prefix("MemAvailable:")?.split_whitespace().next()?.parse::<u64>().ok()
                 })
             })
-            .is_some_and(|available| available < 256 * 1024)
+            .is_some_and(|available| available < ANDROID_LOW_MEMORY_AVAILABLE_KIB)
     }
     #[cfg(not(any(windows, target_os = "linux", target_os = "ios", target_os = "android")))]
     {
