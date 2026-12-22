@@ -1771,19 +1771,14 @@ impl Editor {
             false
         };
         if matches!(Document::kind_for(&path), Some((DocKind::Model, _))) {
-            let decoded = std::fs::read(&path)
-                .map_err(|e| format!("{}: {e}", path.display()))
-                .and_then(|bytes| {
-                    #[allow(unused_mut)]
-                    let mut dom = Document::decode(&bytes)?;
-                    drop(bytes);
-                    #[cfg(any(target_os = "android", target_os = "ios"))]
-                    {
-                        dom.share_properties();
-                        rustudio_core::heap::trim();
-                    }
-                    Ok(dom)
-                });
+            let decoded = Document::decode_file(&path).and_then(|mut dom| {
+                #[cfg(any(target_os = "android", target_os = "ios"))]
+                {
+                    dom.share_properties();
+                    rustudio_core::heap::trim();
+                }
+                Ok(dom)
+            });
             match decoded {
                 Ok(model_dom) => {
                     let label = path.display().to_string();
