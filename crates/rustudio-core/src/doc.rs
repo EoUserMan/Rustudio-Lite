@@ -3837,21 +3837,51 @@ impl Document {
             .map_err(|e| format!("{}: {e}", path.display()))?;
         file.seek(SeekFrom::Start(0))
             .map_err(|e| format!("{}: {e}", path.display()))?;
-        let is_plain_binary = probe[..probe_len].starts_with(b"<roblox!");
-        let has_signature_chunks = binary_has_signature_chunks(&mut file, file_len);
-        // The scanner seeks over chunk payloads; rewind before handing the
-        // same file handle to the streaming deserializer.
-        file.seek(SeekFrom::Start(0))
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-        if is_plain_binary && !has_signature_chunks {
-            crate::load_trace::mark(&format!("file read streaming ({:.1} MB)", file_len as f64 / 1e6));
-            decode_binary_reader(BufReader::new(file))
-        } else {
-            drop(file);
-            let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-            crate::load_trace::mark(&format!("file read ({:.1} MB)", bytes.len() as f64 / 1e6));
-            Self::decode(&bytes)
+        let probe_head = probe[..probe_len]
+            .strip_prefix(&[0xEF, 0xBB, 0xBF])
+            .unwrap_or(&probe[..probe_len]);
+        let probe_head = probe_head.iter().position(|b| !b.is_ascii_whitespace())
+            .map(|i| &probe_head[i..]).unwrap_or(probe_head);
+        let is_plain_binary = probe_head.starts_with(b"<roblox!");
+        let is_xml = (probe_head.starts_with(b"<roblox") && !is_plain_binary)
+            || probe_head.starts_with(b"<?xml");
+
+        // Both ordinary binary and well-formed XML files are decoded directly
+        // from a buffered reader. This avoids keeping a second full copy of a
+        // large place/model file in memory while the DOM is being constructed.
+        if is_plain_binary {
+            let has_signature_chunks = binary_has_signature_chunks(&mut file, file_len);
+            file.seek(SeekFrom::Start(0))
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            if !has_signature_chunks {
+                crate::load_trace::mark(&format!("file read streaming binary ({:.1} MB)", file_len as f64 / 1e6));
+                return decode_binary_reader(BufReader::new(file));
+            }
+        } else if is_xml {
+            crate::load_trace::mark(&format!("file read streaming XML ({:.1} MB)", file_len as f64 / 1e6));
+            match rbx_xml::from_reader(
+                BufReader::new(file),
+                rbx_xml::DecodeOptions::new().reflection_database(db()),
+            ) {
+                Ok(mut dom) => {
+                    crate::asset_import::restore_imports(&mut dom);
+                    normalize_color3_types_in_place(&mut dom);
+                    return Ok(dom);
+                }
+                Err(stream_error) => {
+                    // Keep the established compatibility path for XML files
+                    // with invalid character references or legacy struct
+                    // encodings that require normalization before decoding.
+                    crate::load_trace::mark(&format!("XML compatibility fallback: {stream_error}"));
+                }
+            }
         }
+
+        // Signed binaries and non-standard XML use the compatibility decoder.
+        // This path intentionally retains the existing repair behavior.
+        let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        crate::load_trace::mark(&format!("file read compatibility ({:.1} MB)", bytes.len() as f64 / 1e6));
+        Self::decode(&bytes)
     }
 
     pub fn open(path: &Path) -> Result<Self, String> {
