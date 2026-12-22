@@ -1466,6 +1466,10 @@ fn optimization_override_value(key: &str) -> Option<&'static str> {
     if !maximum_optimizations_active() {
         return None;
     }
+    // Explicit per-setting environment overrides remain authoritative.
+    if !opt(key).env.is_empty() && env(opt(key).env).is_some() {
+        return None;
+    }
     match key {
         "quality" => Some("manual"),
         "resolution" => Some("25"),
