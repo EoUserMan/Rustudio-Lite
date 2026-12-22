@@ -714,6 +714,16 @@ mod tests {
     }
 
     #[test]
+    fn android_turbo_default_uses_physical_ram_not_virtual_ram() {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        assert!(android_is_low_end_for(Some(4 * GIB)));
+        assert!(android_is_low_end_for(Some(6 * GIB)));
+        assert!(!android_is_low_end_for(Some(8 * GIB)));
+        assert!(!android_is_low_end_for(Some(12 * GIB)));
+        assert!(!android_is_low_end_for(None));
+    }
+
+    #[test]
     fn process_stats() {
         if cfg!(any(target_os = "linux", target_os = "macos")) {
             let rss = resident_bytes().expect("resident memory");
