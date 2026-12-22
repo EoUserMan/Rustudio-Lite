@@ -8005,7 +8005,7 @@ fn binary_has_signature_chunks<R: Read + Seek>(reader: &mut R, file_len: u64) ->
             Ok(pos) => pos,
             Err(_) => return true,
         };
-        if pos.checked_add(16).is_none_or(|end| end > file_len) {
+        if pos.checked_add(16).map_or(true, |end| end > file_len) {
             return true;
         }
         let mut header = [0u8; 16];
@@ -8024,7 +8024,7 @@ fn binary_has_signature_chunks<R: Read + Seek>(reader: &mut R, file_len: u64) ->
         if &header[..4] == b"HASH" || &header[..4] == b"SIGN" {
             return true;
         }
-        if &header[..4] == b"END\\0" {
+        if &header[..4] == b"END\0" {
             return false;
         }
         if reader.seek(SeekFrom::Start(next)).is_err() {
