@@ -5056,6 +5056,20 @@ impl PixelSource {
 /// RAM by 1+ GiB, and thrashing expired decode results in a loop.
 const MAX_INFLIGHT_DECODES: usize = 32;
 
+#[cfg(any(target_os = "android", test))]
+fn android_max_inflight_decodes_for(low_memory: bool, low_end: bool, maximum_optimizations: bool) -> usize {
+    // The maximum profile serializes asset decoding to reduce simultaneous
+    // decompression buffers on memory-constrained devices. This trades some
+    // loading throughput for a lower peak-RAM footprint.
+    if low_memory || maximum_optimizations {
+        1
+    } else if low_end {
+        2
+    } else {
+        4
+    }
+}
+
 fn max_inflight_decodes() -> usize {
     #[cfg(target_arch = "wasm32")]
     if crate::rustudio_settings::mobile_ui() {
@@ -5063,13 +5077,11 @@ fn max_inflight_decodes() -> usize {
     }
     #[cfg(target_os = "android")]
     {
-        return if crate::platform::low_memory() {
-            1
-        } else if crate::platform::android_is_low_end() {
-            2
-        } else {
-            4
-        };
+        return android_max_inflight_decodes_for(
+            crate::platform::low_memory(),
+            crate::platform::android_is_low_end(),
+            crate::rustudio_settings::maximum_optimizations_active(),
+        );
     }
     #[cfg(target_os = "ios")]
     {
@@ -8170,4 +8182,28 @@ pub fn ray_triangles_normal(origin: Vec3, dir: Vec3, tris: &[[Vec3; 3]]) -> Opti
         }
     }
     best
+}
+
+
+#[cfg(test)]
+mod android_decode_budget_tests {
+    use super::android_max_inflight_decodes_for;
+
+    #[test]
+    fn maximum_optimizations_serialize_android_asset_decodes() {
+        assert_eq!(android_max_inflight_decodes_for(false, true, true), 1);
+        assert_eq!(android_max_inflight_decodes_for(false, false, true), 1);
+    }
+
+    #[test]
+    fn low_memory_always_uses_one_decode_worker() {
+        assert_eq!(android_max_inflight_decodes_for(true, false, false), 1);
+        assert_eq!(android_max_inflight_decodes_for(true, true, true), 1);
+    }
+
+    #[test]
+    fn normal_android_profiles_keep_hardware_aware_decode_budget() {
+        assert_eq!(android_max_inflight_decodes_for(false, true, false), 2);
+        assert_eq!(android_max_inflight_decodes_for(false, false, false), 4);
+    }
 }
