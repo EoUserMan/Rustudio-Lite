@@ -4864,12 +4864,37 @@ const UPLOAD_BUDGET_MS: f32 = 6.0;
 /// uploads wait a frame. With the mip chains made on the decode workers an
 /// upload is only a copy, so the time budget alone let a map load push
 /// hundreds of MB through the upload staging memory in a few frames.
-/// RUSTUDIO_UPLOAD_BUDGET_MB overrides it (0: no byte budget).
+/// Default texture upload budgets are scaled for mobile memory headroom.
+/// RUSTUDIO_UPLOAD_BUDGET_MB overrides the default (0: no byte budget).
 const UPLOAD_BUDGET_BYTES: usize = 16 << 20;
+
+fn default_upload_budget_bytes() -> usize {
+    #[cfg(target_os = "android")]
+    {
+        if crate::platform::android_is_low_end() {
+            return 4 << 20;
+        }
+        return 8 << 20;
+    }
+    #[cfg(target_os = "ios")]
+    {
+        return 8 << 20;
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        UPLOAD_BUDGET_BYTES
+    }
+}
 
 fn upload_budget_bytes() -> usize {
     static B: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *B.get_or_init(|| parse_upload_budget(std::env::var("RUSTUDIO_UPLOAD_BUDGET_MB").ok().as_deref()))
+    *B.get_or_init(|| {
+        let configured = std::env::var("RUSTUDIO_UPLOAD_BUDGET_MB").ok();
+        match configured {
+            Some(value) => parse_upload_budget(Some(&value)),
+            None => default_upload_budget_bytes(),
+        }
+    })
 }
 
 /// At least 1 byte: a budget of 0 would hold every texture back for good
@@ -4913,7 +4938,11 @@ fn loose_pixels_limit() -> usize {
     if crate::rustudio_settings::mobile_ui() {
         return 8 << 20;
     }
-    #[cfg(any(target_os = "ios", target_os = "android"))]
+    #[cfg(target_os = "android")]
+    {
+        return if crate::platform::android_is_low_end() { 8 << 20 } else { 16 << 20 };
+    }
+    #[cfg(target_os = "ios")]
     {
         return 16 << 20;
     }
