@@ -14,15 +14,24 @@ use std::sync::{mpsc, Arc, LazyLock, Mutex};
 
 /// Keep queued asset work bounded so opening a large place cannot accumulate
 /// an unbounded number of closures (and their captured asset buffers) in RAM.
-/// Android uses a smaller queue because it typically has one worker and less RAM.
-const QUEUED_ASSET_JOBS: usize = if cfg!(any(target_os = "ios", target_os = "android")) { 8 } else { 64 };
+/// Android low-RAM devices use a tighter queue; stronger mobile devices get a
+/// little more buffering without allowing an unbounded backlog.
+fn queued_asset_jobs() -> usize {
+    if cfg!(target_os = "android") && crate::platform::android_is_low_end() {
+        4
+    } else if cfg!(any(target_os = "ios", target_os = "android")) {
+        8
+    } else {
+        64
+    }
+}
 
 type Job = Box<dyn FnOnce() + Send>;
 
 /// The pool: half the cores (at least one, at most four), shared by every
 /// cache. Decodes have their own (texture.rs `decode_async`).
 static POOL: LazyLock<Mutex<mpsc::SyncSender<Job>>> = LazyLock::new(|| {
-    let (tx, rx) = mpsc::sync_channel::<Job>(QUEUED_ASSET_JOBS);
+    let (tx, rx) = mpsc::sync_channel::<Job>(queued_asset_jobs());
     let rx = Arc::new(Mutex::new(rx));
     let n = if cfg!(any(target_os = "ios", target_os = "android")) {
         1
