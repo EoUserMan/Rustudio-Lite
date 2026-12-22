@@ -1763,4 +1763,33 @@ mod tests {
         let resumed = distant.plan_step(cam, &lod0, false);
         assert!(!resumed.build.is_empty());
     }
+
+    #[test]
+    fn adaptive_stream_governor_backs_off_under_residency_pressure_and_recovers_slowly() {
+        let mut s = ChunkStreamer::new(StreamBudget {
+            max_chunks: 100,
+            max_bytes: 1_000,
+            first_frame_batch: 100,
+            per_frame_batch: 100,
+            eager_small_limit: 4,
+        });
+
+        // Near the byte cap, even a large backlog must not trigger a burst.
+        s.resident_bytes = 950;
+        s.desired_queue.resize(500, [0, 0, 0]);
+        assert_eq!(s.adaptive_batch_limit(100), 30);
+
+        // Once pressure clears, a sustained backlog gradually earns a larger
+        // batch instead of jumping straight from throttled to maximum.
+        s.resident_bytes = 0;
+        let first_recovery = s.adaptive_batch_limit(100);
+        assert!(first_recovery > 30 && first_recovery < 150);
+        let mut recovered = first_recovery;
+        for _ in 0..16 {
+            recovered = s.adaptive_batch_limit(100);
+        }
+        assert!(recovered > 100);
+        assert!(recovered <= 150);
+    }
+
 }
