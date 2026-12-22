@@ -26,7 +26,7 @@ jobs:
 
       - name: Copy upstream source while preserving this workflow
         run: |
-          rsync -a --exclude='.git' --exclude='.github/workflows/import-upstream.yml' /tmp/rustudio-upstream/ ./
+          rsync -a --exclude='.git' --exclude='.github/workflows/*' /tmp/rustudio-upstream/ ./
           cat > README.md <<'EOF'
           # RuStudio Lite
 
