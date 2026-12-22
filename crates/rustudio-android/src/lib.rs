@@ -66,6 +66,10 @@ pub fn android_main(app: AndroidApp) {
     // and tees every record to Android `logcat`, `Android/data/.../files/Logs/`,
     // and early-release auto-telemetry.
     rustudio_core::diagnostics::init();
+    // Install native panic/signal handlers on Android as well as desktop.
+    // Without this, SIGSEGV/SIGABRT and Rust panics can terminate the app
+    // before the user gets a report to inspect on the next launch.
+    rustudio_core::crash::install();
     rustudio_core::android_telemetry::init(
         env!("CARGO_PKG_VERSION"),
         option_env!("RUSTUDIO_GIT_SHA").or(option_env!("RUSTUDIO_GIT")),
@@ -78,6 +82,12 @@ pub fn android_main(app: AndroidApp) {
         rustudio_core::android_telemetry::session_id(),
         rustudio_core::android_ffi::is_test_loop(),
     );
+    if let Some(path) = rustudio_core::diagnostics::path() {
+        log::info!(target: "rustudio::android", "Diagnostic log file: {}", path.display());
+    }
+    for report in rustudio_core::crash::unseen_reports() {
+        log::error!(target: "rustudio::crash", "{report}");
+    }
 
     match rustudio::run_android(app) {
         Ok(()) => {
