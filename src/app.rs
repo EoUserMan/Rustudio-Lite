@@ -1771,13 +1771,18 @@ impl Editor {
             false
         };
         if matches!(Document::kind_for(&path), Some((DocKind::Model, _))) {
-            let decoded = Document::decode_file(&path).and_then(|mut dom| {
+            let decoded = Document::decode_file(&path).map(|dom| {
                 #[cfg(any(target_os = "android", target_os = "ios"))]
                 {
+                    let mut dom = dom;
                     dom.share_properties();
                     rustudio_core::heap::trim();
+                    dom
                 }
-                Ok(dom)
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                {
+                    dom
+                }
             });
             match decoded {
                 Ok(model_dom) => {
