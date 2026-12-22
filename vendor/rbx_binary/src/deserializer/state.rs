@@ -1645,7 +1645,9 @@ rbx-dom may require changes to fully support this property. Please open an issue
         let parents = chunk.read_referent_array(number_objects as usize)?;
 
         let root_ref = self.tree.root_ref();
+        let mut linked_subjects = HashSet::with_capacity(number_objects as usize);
         for (id, parent_ref) in subjects.zip(parents) {
+            linked_subjects.insert(id);
             let subject = self.instance_key_by_ref[&id].referent;
             let parent = if parent_ref == -1 {
                 root_ref
@@ -1653,6 +1655,21 @@ rbx-dom may require changes to fully support this property. Please open an issue
                 self.instance_key_by_ref[&parent_ref].referent
             };
             self.tree.transfer_within(subject, parent);
+        }
+
+        // Instances absent from PRNT are not part of the serialized tree.
+        // They were temporarily inserted under the root so the DOM could be
+        // populated incrementally; discard any such orphan roots now. Destroy
+        // removes their entire detached subtree, matching the old tree-build
+        // behavior that only attached instances reachable through PRNT.
+        let orphaned: Vec<Ref> = self.instance_key_by_ref
+            .iter()
+            .filter_map(|(id, key)| (!linked_subjects.contains(id)).then_some(key.referent))
+            .collect();
+        for referent in orphaned {
+            if self.tree.get_by_ref(referent).is_some() {
+                self.tree.destroy(referent);
+            }
         }
 
         Ok(())
