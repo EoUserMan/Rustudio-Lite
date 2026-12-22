@@ -4099,12 +4099,21 @@ impl AssetStore {
     fn insert_memory(&mut self, a: AssetRef, b: Arc<Vec<u8>>) {
         #[cfg(any(target_os = "ios", target_os = "android"))]
         {
-            const IOS_ASSET_MEMORY_CAP: usize = 32 << 20;
-            const IOS_ASSET_ENTRY_CAP: usize = 2 << 20;
-            if b.len() > IOS_ASSET_ENTRY_CAP {
+            const ASSET_ENTRY_CAP: usize = 2 << 20;
+            #[cfg(target_os = "android")]
+            let memory_cap = if crate::platform::low_memory() {
+                4 << 20
+            } else if crate::platform::android_is_low_end() {
+                12 << 20
+            } else {
+                32 << 20
+            };
+            #[cfg(target_os = "ios")]
+            let memory_cap = 32 << 20;
+            if b.len() > ASSET_ENTRY_CAP {
                 return;
             }
-            if self.memory_bytes.saturating_add(b.len()) > IOS_ASSET_MEMORY_CAP {
+            if self.memory_bytes.saturating_add(b.len()) > memory_cap {
                 self.trim_memory();
             }
         }
@@ -4888,13 +4897,20 @@ fn default_upload_budget_bytes() -> usize {
 
 fn upload_budget_bytes() -> usize {
     static B: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *B.get_or_init(|| {
+    let configured = *B.get_or_init(|| {
         let configured = std::env::var("RUSTUDIO_UPLOAD_BUDGET_MB").ok();
         match configured {
             Some(value) => parse_upload_budget(Some(&value)),
             None => default_upload_budget_bytes(),
         }
-    })
+    });
+    // A user override may raise the normal budget, but never bypass the
+    // emergency cap while Android reports low available memory.
+    #[cfg(target_os = "android")]
+    if crate::platform::low_memory() {
+        return configured.min(1 << 20);
+    }
+    configured
 }
 
 /// At least 1 byte: a budget of 0 would hold every texture back for good
@@ -4940,7 +4956,10 @@ fn loose_pixels_limit() -> usize {
     }
     #[cfg(target_os = "android")]
     {
-        return if crate::platform::android_is_low_end() { 8 << 20 } else { 16 << 20 };
+        if crate::platform::low_memory() {
+            return 2 << 20;
+        }
+        return if crate::platform::android_is_low_end() { 4 << 20 } else { 12 << 20 };
     }
     #[cfg(target_os = "ios")]
     {
@@ -5042,9 +5061,19 @@ fn max_inflight_decodes() -> usize {
     if crate::rustudio_settings::mobile_ui() {
         return 4;
     }
-    #[cfg(any(target_os = "ios", target_os = "android"))]
+    #[cfg(target_os = "android")]
     {
-        return 6;
+        return if crate::platform::low_memory() {
+            1
+        } else if crate::platform::android_is_low_end() {
+            2
+        } else {
+            4
+        };
+    }
+    #[cfg(target_os = "ios")]
+    {
+        return 4;
     }
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     MAX_INFLIGHT_DECODES
