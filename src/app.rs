@@ -1738,9 +1738,10 @@ impl Editor {
         if !self.accept_chunked_next_open {
             if let Ok(meta) = std::fs::metadata(&path) {
                 let bytes = meta.len();
-                if bytes >= rustudio_core::performance::PLACE_WARN_BYTES
-                    && Document::kind_for(&path).is_some()
-                {
+                let available_ram = rustudio_core::performance::available_system_memory_bytes()
+                    .unwrap_or(rustudio_core::performance::PLACE_WARN_BYTES as usize);
+                let warning_threshold = rustudio_core::performance::place_warning_threshold(available_ram);
+                if bytes >= warning_threshold && Document::kind_for(&path).is_some() {
                     self.pending_heavy_place = Some((path, bytes));
                     return;
                 }
