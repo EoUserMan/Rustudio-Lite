@@ -17,14 +17,17 @@ use std::sync::{mpsc, Arc, LazyLock, Mutex};
 /// Android low-RAM devices use a tighter queue; stronger mobile devices get a
 /// little more buffering without allowing an unbounded backlog.
 fn queued_asset_jobs() -> usize {
-    // Do not let a burst of imports retain many closures and captured buffers
-    // while Android is already under memory pressure.
-    if cfg!(target_os = "android") && crate::platform::low_memory() {
-        1
-    } else if cfg!(target_os = "android") && crate::platform::android_is_low_end() {
-        3
-    } else if cfg!(any(target_os = "ios", target_os = "android")) {
-        6
+    // Use live RAM headroom where procfs is available; preserve platform
+    // heuristics as a fallback on platforms without a memory snapshot.
+    if cfg!(any(target_os = "ios", target_os = "android")) {
+        match crate::load_safety::system_memory_snapshot().map(|s| s.tier()) {
+            Some(crate::load_safety::MemoryTier::Critical) => 1,
+            Some(crate::load_safety::MemoryTier::Constrained) => 2,
+            Some(crate::load_safety::MemoryTier::Healthy) => 6,
+            None if cfg!(target_os = "android") && crate::platform::low_memory() => 1,
+            None if cfg!(target_os = "android") && crate::platform::android_is_low_end() => 3,
+            None => 6,
+        }
     } else {
         64
     }
@@ -37,11 +40,25 @@ type Job = Box<dyn FnOnce() + Send>;
 static POOL: LazyLock<Mutex<mpsc::SyncSender<Job>>> = LazyLock::new(|| {
     let (tx, rx) = mpsc::sync_channel::<Job>(queued_asset_jobs());
     let rx = Arc::new(Mutex::new(rx));
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+    let memory_tier = crate::load_safety::system_memory_snapshot()
+        .map(|s| s.tier())
+        .unwrap_or_else(|| {
+            if cfg!(any(target_os = "ios", target_os = "android")) && crate::platform::low_memory() {
+                crate::load_safety::MemoryTier::Critical
+            } else {
+                crate::load_safety::MemoryTier::Healthy
+            }
+        });
     let n = if cfg!(any(target_os = "ios", target_os = "android")) {
-        1
+        // Mobile remains capped at two workers even with ample RAM: rendering
+        // and the editor UI must retain CPU headroom while assets decode.
+        crate::load_safety::decode_worker_count(cores.min(2), memory_tier)
     } else {
-        (std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4) / 2)
-            .clamp(1, crate::mech::ASSET_WORK_THREADS)
+        crate::load_safety::decode_worker_count(
+            (cores / 2).max(1).min(crate::mech::ASSET_WORK_THREADS),
+            memory_tier,
+        )
     };
     for i in 0..n {
         let rx = rx.clone();
