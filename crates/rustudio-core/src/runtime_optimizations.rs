@@ -110,7 +110,11 @@ pub fn asset_retry_delay_ms(attempt: u8) -> u64 {
 
 /// 12. Set a target for trimming unused decoded caches.
 pub fn cache_trim_target(cache_bytes: usize, tier: MemoryTier) -> usize {
-    cache_bytes * match tier { MemoryTier::Healthy => 85, MemoryTier::Constrained => 55, MemoryTier::Critical => 25 } / 100
+    cache_bytes.saturating_mul(match tier {
+        MemoryTier::Healthy => 85,
+        MemoryTier::Constrained => 55,
+        MemoryTier::Critical => 25,
+    }) / 100
 }
 
 /// 13. Decide whether an unreferenced asset should stay cached.
@@ -141,8 +145,14 @@ pub fn texture_preview_dimension(tier: MemoryTier) -> u32 {
 
 /// 18. Bound GPU texture uploads in a single frame.
 pub fn upload_bytes_per_frame(available: usize, tier: MemoryTier) -> usize {
-    let base = (available / 96).clamp(128 * 1024, 8 * 1024 * 1024);
-    match tier { MemoryTier::Healthy => base, MemoryTier::Constrained => base / 2, MemoryTier::Critical => base / 8 }
+    // Do not force a 128 KiB minimum on nearly exhausted devices. The upload
+    // budget must shrink all the way to zero with available memory.
+    let base = (available / 96).min(8 * 1024 * 1024);
+    match tier {
+        MemoryTier::Healthy => base,
+        MemoryTier::Constrained => base / 2,
+        MemoryTier::Critical => base / 8,
+    }
 }
 
 /// 19. Reject oversized mesh source buffers before parsing.
@@ -239,6 +249,9 @@ mod tests {
         assert!(!asset_retry_allowed(1, MemoryTier::Critical));
         assert!(asset_retry_delay_ms(20) <= 5000);
         assert!(cache_trim_target(1000, MemoryTier::Critical) < cache_trim_target(1000, MemoryTier::Healthy));
+        assert_eq!(cache_trim_target(usize::MAX, MemoryTier::Critical), usize::MAX / 4);
+        assert_eq!(upload_bytes_per_frame(0, MemoryTier::Critical), 0);
+        assert!(upload_bytes_per_frame(1024, MemoryTier.Critical) <= 1024 / 96);
         assert!(!cache_asset_allowed(false, false, MemoryTier::Critical));
         assert_eq!(texture_decode_jobs(MemoryTier::Critical), 1);
         assert!(texture_decode_bytes(1000, MemoryTier::Critical) < texture_decode_bytes(1000, MemoryTier::Healthy));
