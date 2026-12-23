@@ -180,14 +180,42 @@ fn downsample_max(mut img: Rgba, max_dim: u32) -> Rgba {
 }
 
 fn decode_with_image(bytes: &[u8], format: image::ImageFormat) -> Result<Rgba, String> {
-    let img = image::load_from_memory_with_format(bytes, format)
+    // Apply allocation limits inside the image decoder, before RGBA buffers
+    // are allocated. This is safer than checking dimensions after decoding.
+    let memory = crate::load_safety::system_memory_snapshot().unwrap_or(
+        crate::load_safety::MemorySnapshot {
+            total_bytes: 512 * 1024 * 1024,
+            available_bytes: 256 * 1024 * 1024,
+        },
+    );
+    let (max_dimension, max_alloc) = match memory.tier() {
+        crate::load_safety::MemoryTier::Healthy => (8192, 128 * 1024 * 1024),
+        crate::load_safety::MemoryTier::Constrained => (4096, 64 * 1024 * 1024),
+        crate::load_safety::MemoryTier::Critical => (2048, 24 * 1024 * 1024),
+    };
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(max_dimension);
+    limits.max_image_height = Some(max_dimension);
+    limits.max_alloc = Some(max_alloc);
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
+    reader.limits(limits);
+    let img = reader
+        .decode()
         .map_err(|e| format!("texture: {format:?} decode failed: {e}"))?
         .into_rgba8();
-    Ok(Rgba {
-        width: img.width(),
-        height: img.height(),
-        pixels: img.into_raw(),
-    })
+    let width = img.width();
+    let height = img.height();
+    if !crate::load_safety::texture_allowed(
+        width,
+        height,
+        crate::load_safety::TextureLimit {
+            max_dimension,
+            max_pixels: (max_alloc / 4) as u64,
+        },
+    ) {
+        return Err(format!("texture: {width}x{height} exceeds current memory budget"));
+    }
+    Ok(Rgba { width, height, pixels: img.into_raw() })
 }
 
 // ---------------------------------------------------------------------------
@@ -359,6 +387,24 @@ fn decode_dds_level(format: DdsFormat, data: &[u8], w: usize, h: usize) -> Resul
 /// decodes the first mip level.
 fn decode_dds(bytes: &[u8]) -> Result<Rgba, String> {
     let (width, height, _, format, data_off) = parse_dds_header(bytes)?;
+    let memory = crate::load_safety::system_memory_snapshot().unwrap_or(
+        crate::load_safety::MemorySnapshot {
+            total_bytes: 512 * 1024 * 1024,
+            available_bytes: 256 * 1024 * 1024,
+        },
+    );
+    let (max_dimension, max_pixels) = match memory.tier() {
+        crate::load_safety::MemoryTier::Healthy => (8192, 32_000_000),
+        crate::load_safety::MemoryTier::Constrained => (4096, 16_000_000),
+        crate::load_safety::MemoryTier::Critical => (2048, 6_000_000),
+    };
+    if !crate::load_safety::texture_allowed(
+        width,
+        height,
+        crate::load_safety::TextureLimit { max_dimension, max_pixels },
+    ) {
+        return Err(format!("dds: {width}x{height} exceeds current memory budget"));
+    }
     let data = &bytes[data_off.min(bytes.len())..];
     decode_dds_level(format, data, width as usize, height as usize).map(|pixels| Rgba {
         width,
