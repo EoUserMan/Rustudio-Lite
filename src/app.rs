@@ -4384,7 +4384,8 @@ impl Editor {
                 "Snap off".into()
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new(format!("{:.0} fps", self.fps)).color(theme::text_dim()));
+                ui.label(RichText::new(format!("{:.0} render FPS", self.fps)).color(theme::text_dim()))
+                    .on_hover_text("Quadros processados pelo Rustudio por segundo. A tela só consegue exibir até sua própria taxa de atualização (Hz).");
                 if self.game.is_playing() {
                     ui.separator();
                     ui.label(
