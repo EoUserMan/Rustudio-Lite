@@ -1229,6 +1229,17 @@ pub const MAX_PRELOAD_DOWNLOADS: usize = 3;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub const MAX_PRELOAD_DOWNLOADS: usize = 8;
 
+/// Lower preload concurrency when the device is short on memory; needed
+/// visible assets retain priority and their existing queue capacity.
+fn preload_download_limit() -> usize {
+    match crate::load_safety::system_memory_snapshot().map(|s| s.tier()) {
+        Some(crate::load_safety::MemoryTier::Critical) => 1,
+        Some(crate::load_safety::MemoryTier::Constrained) => 2,
+        Some(crate::load_safety::MemoryTier::Healthy) => MAX_PRELOAD_DOWNLOADS,
+        None => MAX_PRELOAD_DOWNLOADS,
+    }
+}
+
 struct Scheduler {
     state: Mutex<Queues>,
     changed: Condvar,
@@ -1262,7 +1273,7 @@ impl Scheduler {
         let mut q = self.state.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             if q.needed_streak >= 4
-                && q.preload_active < MAX_PRELOAD_DOWNLOADS
+                && q.preload_active < preload_download_limit()
                 && !q.preload.is_empty()
             {
                 if let Some(job) = q.preload.pop_front() {
@@ -1275,7 +1286,7 @@ impl Scheduler {
                 q.needed_streak = q.needed_streak.saturating_add(1);
                 return (job, Priority::Needed);
             }
-            if q.preload_active < MAX_PRELOAD_DOWNLOADS {
+            if q.preload_active < preload_download_limit() {
                 if let Some(job) = q.preload.pop_front() {
                     q.preload_active += 1;
                     q.needed_streak = 0;
