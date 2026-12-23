@@ -3851,6 +3851,43 @@ impl Document {
         let is_xml = (probe_head.starts_with(b"<roblox") && !is_plain_binary)
             || probe_head.starts_with(b"<?xml");
 
+        // Pick read buffers from live RAM headroom. This does not make the DOM
+        // incremental, but avoids oversized I/O buffers on constrained phones.
+        let memory = crate::load_safety::system_memory_snapshot().unwrap_or_else(|| {
+            let available = crate::performance::available_system_memory_bytes().unwrap_or(64 * 1024 * 1024);
+            crate::load_safety::MemorySnapshot {
+                total_bytes: available.saturating_mul(2).max(1),
+                available_bytes: available,
+            }
+        });
+        let memory_tier = memory.tier();
+        let runtime_budget = crate::runtime_optimizations::RuntimeBudget::from_memory(memory);
+        // The current DOM decoders are streaming readers, not incremental-DOM
+        // parsers. Refuse a load whose conservative peak estimate exceeds
+        // available parser headroom instead of risking an Android OOM kill.
+        if cfg!(any(target_os = "android", target_os = "ios"))
+            && !runtime_budget.admit_place(usize::try_from(file_len).unwrap_or(usize::MAX))
+        {
+            let estimated = crate::runtime_optimizations::estimated_place_peak(
+                usize::try_from(file_len).unwrap_or(usize::MAX),
+            );
+            return Err(format!(
+                "Place too large for current free memory: source={} MiB, estimated peak={} MiB, parser budget={} MiB. Close other apps or free memory and try again. Incremental DOM loading is not available yet.",
+                file_len / (1024 * 1024),
+                estimated / (1024 * 1024),
+                runtime_budget.parser_bytes / (1024 * 1024),
+            ));
+        }
+        let read_capacity = crate::runtime_optimizations::parser_read_buffer(
+            memory.available_bytes,
+            memory_tier,
+        ).min(crate::load_safety::read_buffer_bytes(memory));
+        crate::load_trace::mark(&format!(
+            "load memory policy: tier={memory_tier:?}, available={} MiB, read_buffer={} KiB",
+            memory.available_bytes / (1024 * 1024),
+            read_capacity / 1024
+        ));
+
         // Both ordinary binary and well-formed XML files are decoded directly
         // from a buffered reader. This avoids keeping a second full copy of a
         // large place/model file in memory while the DOM is being constructed.
@@ -3861,7 +3898,7 @@ impl Document {
             if !has_signature_chunks {
                 crate::load_trace::mark(&format!("file read streaming binary ({:.1} MB)", file_len as f64 / 1e6));
                 log::info!(target: "rustudio::load", "Binary streaming decode started");
-                let decoded = decode_binary_reader(BufReader::new(file));
+                let decoded = decode_binary_reader(BufReader::with_capacity(read_capacity, file));
                 match &decoded {
                     Ok(_) => log::info!(target: "rustudio::load", "Binary streaming decode completed"),
                     Err(error) => log::error!(target: "rustudio::load", "Binary streaming decode failed: {error}"),
@@ -3872,7 +3909,7 @@ impl Document {
             crate::load_trace::mark(&format!("file read streaming XML ({:.1} MB)", file_len as f64 / 1e6));
             log::info!(target: "rustudio::load", "XML streaming decode started");
             match rbx_xml::from_reader(
-                BufReader::new(file),
+                BufReader::with_capacity(read_capacity, file),
                 rbx_xml::DecodeOptions::new().reflection_database(db()),
             ) {
                 Ok(mut dom) => {
@@ -3892,6 +3929,14 @@ impl Document {
         // Signed binaries and non-standard XML use the compatibility decoder.
         // This path intentionally retains the existing repair behavior.
         log::warn!(target: "rustudio::load", "Using compatibility decoder for signed/non-standard input");
+        if cfg!(any(target_os = "android", target_os = "ios"))
+            && !runtime_budget.allow_compatibility_copy(usize::try_from(file_len).unwrap_or(usize::MAX))
+        {
+            return Err(format!(
+                "This file needs the compatibility decoder, but its full-buffer copy exceeds the current memory budget ({} MiB available). Free memory and try again.",
+                memory.available_bytes / (1024 * 1024),
+            ));
+        }
         let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         crate::load_trace::mark(&format!("file read compatibility ({:.1} MB)", bytes.len() as f64 / 1e6));
         let decoded = Self::decode(&bytes);

@@ -436,6 +436,10 @@ pub struct Editor {
     pub project: Option<crate::project_sync::ProjectState>,
     /// A folder with several project files: (folder, the files) to choose from.
     pub project_choice: Option<(PathBuf, Vec<PathBuf>)>,
+    /// Large local place awaiting the user's choice between streaming and canceling.
+    pub pending_heavy_place: Option<(PathBuf, u64)>,
+    /// One-shot bypass set only after the user confirms chunked loading.
+    pub accept_chunked_next_open: bool,
     /// File > Save as Project Folder… / Project Settings… (src/project_ui.rs).
     pub project_export: Option<crate::project_ui::ExportDialog>,
     pub project_settings: Option<crate::project_ui::SettingsDialog>,
@@ -958,6 +962,8 @@ impl RustudioApp {
             last_work_ms: 0.0,
             project: None,
             project_choice: None,
+            pending_heavy_place: None,
+            accept_chunked_next_open: false,
             project_export: None,
             project_settings: None,
             plugin_store: crate::plugin_store::manager::PluginManager::new(
@@ -1727,6 +1733,23 @@ impl Editor {
     }
 
     pub fn open_path(&mut self, path: PathBuf) {
+        // Large files are detected before the decoder allocates the document.
+        // The decoder already uses buffered streaming readers for ordinary binary/XML.
+        if !self.accept_chunked_next_open {
+            if let Ok(meta) = std::fs::metadata(&path) {
+                let bytes = meta.len();
+                let available_ram = rustudio_core::performance::available_system_memory_bytes()
+                    .unwrap_or(rustudio_core::performance::PLACE_WARN_BYTES as usize);
+                let warning_threshold = rustudio_core::performance::place_warning_threshold(available_ram);
+                if bytes >= warning_threshold && Document::kind_for(&path).is_some() {
+                    self.pending_heavy_place = Some((path, bytes));
+                    return;
+                }
+            }
+        } else {
+            self.accept_chunked_next_open = false;
+        }
+
         // File > Recent remembers what a person opens (not test runs).
         let harness = self.harness.run.screenshot.is_some()
             || self.harness.selftest.is_some()
@@ -4361,7 +4384,8 @@ impl Editor {
                 "Snap off".into()
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new(format!("{:.0} fps", self.fps)).color(theme::text_dim()));
+                ui.label(RichText::new(format!("{:.0} render FPS", self.fps)).color(theme::text_dim()))
+                    .on_hover_text("Quadros processados pelo Rustudio por segundo. A tela só consegue exibir até sua própria taxa de atualização (Hz).");
                 if self.game.is_playing() {
                     ui.separator();
                     ui.label(
@@ -6791,6 +6815,36 @@ impl RustudioApp {
             return;
         }
         let ed = &mut self.ed;
+
+        // Heavy place preflight: explicit opt-in before decoding; the DOM is still built as a whole.
+        if let Some((path, bytes)) = ed.pending_heavy_place.clone() {
+            let mut open = true;
+            let mut choice = 0u8; // 1 = continue, 2 = cancel
+            egui::Window::new("Aviso")
+                .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+                .collapsible(false)
+                .resizable(false)
+                .open(&mut open)
+                .show(&ctx, |ui| {
+                    ui.label(format!(
+                        "Essa Place/File e muito pesada ({} MB). O carregamento ainda cria a Place inteira na memória; a proteção pode bloquear a abertura se faltar RAM. Deseja tentar?",
+                        bytes / (1024 * 1024)
+                    ));
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Tentar abrir").clicked() { choice = 1; }
+                        if ui.button("Cancelar").clicked() { choice = 2; }
+                    });
+                });
+            if choice == 1 {
+                ed.pending_heavy_place = None;
+                ed.accept_chunked_next_open = true;
+                ed.open_path(path);
+            } else if choice == 2 || !open {
+                ed.pending_heavy_place = None;
+                ed.info("Carregamento cancelado pelo usuário.");
+            }
+        }
         // A folder with several project files: which one to open.
         if let Some((dir, files)) = ed.project_choice.clone() {
             let mut pick = None;

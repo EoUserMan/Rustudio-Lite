@@ -40,13 +40,16 @@ pub mod studio_vfs;
 pub mod paths;
 pub mod platform;
 pub mod thermal;
+pub mod performance;
+pub mod load_safety;
+pub mod runtime_optimizations;
 #[cfg(target_os = "ios")]
 pub mod ios_ffi;
 #[cfg(target_os = "android")]
 pub mod android_ffi;
 #[cfg(target_os = "android")]
 pub mod android_adpf;
-#[cfg(any(target_os = "android", target_os = "ios"))]
+#[cfg(any(target_os = "ios", target_os = "android"))]
 pub mod android_telemetry;
 #[cfg(any(target_os = "ios", target_os = "android"))]
 pub mod ios_dialog;

@@ -320,8 +320,8 @@ pub const OPTS: &[Opt] = &[
     Opt { key: "shadows", cat: "Performance", label: "Shadow quality", desc: "Reduced draws smaller sun shadow tiles. Off also disables local light shadows.", env: "RUSTUDIO_PERF_SHADOWS", kind: OptKind::Choice(&[("full", "Full"), ("reduced", "Reduced"), ("off", "Off")]) },
     Opt { key: "grass", cat: "Performance", label: "Grass detail", desc: "Reduced grows fewer blades over a shorter distance.", env: "RUSTUDIO_PERF_GRASS", kind: OptKind::Choice(&[("full", "Full"), ("reduced", "Reduced"), ("off", "Off")]) },
     Opt { key: "bloom", cat: "Performance", label: "Glow effects", desc: "Controls the bloom glow around bright surfaces.", env: "RUSTUDIO_PERF_BLOOM", kind: OptKind::Choice(&[("on", "On"), ("off", "Off")]) },
-    Opt { key: "fps", cat: "Performance", label: "Editor frame limit", desc: "Limits scheduled editor and playtest redraws. Display refresh matches your monitor; Unlimited runs uncapped with Low latency presentation. Input and window changes can redraw immediately.", env: "RUSTUDIO_PERF_FPS", kind: OptKind::Choice(FPS_PRESETS) },
-    Opt { key: "present", cat: "Performance", label: "Presentation", desc: "Low latency shows each finished frame at the next screen refresh without waiting for one, like Studio, and paces redraws to the frame limit (the screen's refresh rate on Display refresh, or uncapped on Unlimited). Wait for vsync blocks each frame on the refresh. Applies after a restart.", env: "RUSTUDIO_PERF_PRESENT", kind: OptKind::Choice(&[("mailbox", "Low latency"), ("fifo", "Wait for vsync")]) },
+    Opt { key: "fps", cat: "Performance", label: "FPS Unlocker / frame limit", desc: "Display refresh matches the screen. FPS Unlocker (uncapped) removes the software frame cap when Low latency presentation is active; actual FPS still depends on the GPU, CPU, display and thermal limits. Higher caps can increase heat and battery use.", env: "RUSTUDIO_PERF_FPS", kind: OptKind::Choice(FPS_PRESETS) },
+    Opt { key: "present", cat: "Performance", label: "VSync / Presentation", desc: "Low latency avoids waiting for the refresh before submitting a finished frame; Wait for vsync synchronizes each frame to the display refresh. Availability depends on the graphics backend. Applies after a restart.", env: "RUSTUDIO_PERF_PRESENT", kind: OptKind::Choice(&[("mailbox", "Low latency"), ("fifo", "Wait for vsync")]) },
     Opt { key: "idle", cat: "Performance", label: "Idle grass animation", desc: "Pauses grass animation redraws while the editor is idle.", env: "RUSTUDIO_PERF_IDLE", kind: OptKind::Choice(&[("animate", "Animate"), ("pause", "Pause when idle")]) },
     Opt { key: "max_optimizations", cat: "Performance", label: "Maximum optimizations", desc: "Forces the lightest viewport profile: 25% 3D resolution, low shading, and expensive effects disabled. Applies immediately; visual quality is reduced.", env: "RUSTUDIO_MAX_OPTIMIZATIONS", kind: OptKind::Bool },
     Opt { key: "turbo_mode", cat: "Performance", label: "Rustudio Turbo", desc: "Adaptive performance profiles for mobile devices. Automatic starts enabled on low-end phones (6 GiB RAM or less) and disabled on stronger devices. You can override it here.", env: "RUSTUDIO_TURBO_MODE", kind: OptKind::Choice(&[("off", "Off"), ("automatic", "Automatic"), ("balanced", "Balanced"), ("performance", "Performance"), ("battery", "Battery saver"), ("maximum", "Maximum")]) },
@@ -1954,7 +1954,7 @@ pub fn set_virtual_mouse_layout(layout: &VirtualMouseLayout) {
 /// The Editor frame limit's presets (any other number can be typed in).
 pub const FPS_PRESETS: &[(&str, &str)] = &[
     ("display", "Display refresh"),
-    ("unlimited", "Unlimited"),
+    ("unlimited", "FPS Unlocker (uncapped)"),
     ("30", "30 FPS"),
     ("60", "60 FPS"),
     ("75", "75 FPS"),

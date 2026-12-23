@@ -1229,6 +1229,15 @@ pub const MAX_PRELOAD_DOWNLOADS: usize = 3;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub const MAX_PRELOAD_DOWNLOADS: usize = 8;
 
+/// Lower preload concurrency when the device is short on memory; needed
+/// visible assets retain priority and their existing queue capacity.
+fn preload_download_limit() -> usize {
+    match crate::load_safety::system_memory_snapshot().map(|s| s.tier()) {
+        Some(tier) => crate::runtime_optimizations::prefetch_jobs(tier),
+        None => MAX_PRELOAD_DOWNLOADS,
+    }
+}
+
 struct Scheduler {
     state: Mutex<Queues>,
     changed: Condvar,
@@ -1262,7 +1271,7 @@ impl Scheduler {
         let mut q = self.state.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             if q.needed_streak >= 4
-                && q.preload_active < MAX_PRELOAD_DOWNLOADS
+                && q.preload_active < preload_download_limit()
                 && !q.preload.is_empty()
             {
                 if let Some(job) = q.preload.pop_front() {
@@ -1275,7 +1284,7 @@ impl Scheduler {
                 q.needed_streak = q.needed_streak.saturating_add(1);
                 return (job, Priority::Needed);
             }
-            if q.preload_active < MAX_PRELOAD_DOWNLOADS {
+            if q.preload_active < preload_download_limit() {
                 if let Some(job) = q.preload.pop_front() {
                     q.preload_active += 1;
                     q.needed_streak = 0;
@@ -4912,6 +4921,11 @@ fn next_adaptive_upload_budget(current: usize, base: usize, upload_ms: f32, uplo
     }
 }
 
+fn memory_limited_upload_budget(configured: usize, available: usize, tier: crate::load_safety::MemoryTier) -> usize {
+    let adaptive = crate::runtime_optimizations::upload_bytes_per_frame(available, tier);
+    configured.min(adaptive)
+}
+
 fn upload_budget_bytes() -> usize {
     static B: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     let configured = *B.get_or_init(|| {
@@ -4921,6 +4935,16 @@ fn upload_budget_bytes() -> usize {
             None => default_upload_budget_bytes(),
         }
     });
+    // Apply the live RAM policy on every frame-budget read, rather than
+    // relying only on Android's coarse low-memory callback.
+    let configured = match crate::load_safety::system_memory_snapshot() {
+        Some(snapshot) => memory_limited_upload_budget(
+            configured,
+            snapshot.available_bytes,
+            snapshot.tier(),
+        ),
+        None => configured,
+    };
     // A user override may raise the normal budget, but never bypass the
     // emergency cap while Android reports low available memory.
     #[cfg(target_os = "android")]
@@ -4966,7 +4990,7 @@ pub struct LoadedTexture {
 /// Released pixels kept around for the next composite that shares them.
 const LOOSE_PIXELS_BYTES: usize = 192 << 20;
 
-fn loose_pixels_limit() -> usize {
+fn loose_pixels_platform_limit() -> usize {
     #[cfg(target_arch = "wasm32")]
     if crate::rustudio_settings::mobile_ui() {
         return 8 << 20;
@@ -4984,6 +5008,24 @@ fn loose_pixels_limit() -> usize {
     }
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     LOOSE_PIXELS_BYTES
+}
+
+fn loose_pixels_limit_for(platform_limit: usize, available: usize, tier: crate::load_safety::MemoryTier) -> usize {
+    let pct = match tier {
+        crate::load_safety::MemoryTier::Healthy => 2,
+        crate::load_safety::MemoryTier::Constrained => 1,
+        crate::load_safety::MemoryTier::Critical => 0,
+    };
+    let dynamic = available.saturating_mul(pct) / 100;
+    platform_limit.min(dynamic)
+}
+
+fn loose_pixels_limit() -> usize {
+    let platform_limit = loose_pixels_platform_limit();
+    match crate::load_safety::system_memory_snapshot() {
+        Some(snapshot) => loose_pixels_limit_for(platform_limit, snapshot.available_bytes, snapshot.tier()),
+        None => platform_limit,
+    }
 }
 
 /// Separate native-resolution PBR maps for a SurfaceAppearance (NormalMap,
@@ -5373,10 +5415,12 @@ impl TextureCache {
     }
 
     fn current_upload_budget_bytes(&self) -> usize {
+        // poll_decoded refreshes this once per render frame. Avoid reading
+        // /proc/meminfo from every texture's upload admission check.
         if self.adaptive_upload_budget_bytes == 0 {
             upload_budget_bytes()
         } else {
-            self.adaptive_upload_budget_bytes.min(upload_budget_bytes())
+            self.adaptive_upload_budget_bytes
         }
     }
 
@@ -6577,6 +6621,30 @@ pub fn composite_over(under: Option<&Rgba>, over: Option<&Rgba>) -> Option<Rgba>
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn live_memory_caps_upload_budget_below_platform_ceiling() {
+        use crate::load_safety::MemoryTier;
+        let healthy = memory_limited_upload_budget(8 << 20, 1024 << 20, MemoryTier::Healthy);
+        let constrained = memory_limited_upload_budget(8 << 20, 128 << 20, MemoryTier::Constrained);
+        let critical = memory_limited_upload_budget(8 << 20, 32 << 20, MemoryTier::Critical);
+        assert!(healthy <= 8 << 20);
+        assert!(constrained < healthy);
+        assert!(critical < constrained);
+        assert_eq!(memory_limited_upload_budget(0, 128 << 20, MemoryTier::Healthy), 0);
+    }
+
+    #[test]
+    fn loose_pixel_cache_shrinks_with_live_memory_pressure() {
+        use crate::load_safety::MemoryTier;
+        let healthy = loose_pixels_limit_for(12 << 20, 1024 << 20, MemoryTier::Healthy);
+        let constrained = loose_pixels_limit_for(12 << 20, 128 << 20, MemoryTier::Constrained);
+        let critical = loose_pixels_limit_for(12 << 20, 32 << 20, MemoryTier::Critical);
+        assert!(healthy <= 12 << 20);
+        assert!(constrained < healthy);
+        assert_eq!(critical, 0);
+        assert_eq!(loose_pixels_limit_for(4 << 20, 1024 << 20, MemoryTier::Healthy), 4 << 20);
+    }
+
     #[test]
     fn adaptive_upload_budget_reduces_on_slow_frames_and_recovers_slowly() {
         let base = 8 << 20;

@@ -180,14 +180,45 @@ fn downsample_max(mut img: Rgba, max_dim: u32) -> Rgba {
 }
 
 fn decode_with_image(bytes: &[u8], format: image::ImageFormat) -> Result<Rgba, String> {
-    let img = image::load_from_memory_with_format(bytes, format)
+    // Apply allocation limits inside the image decoder, before RGBA buffers
+    // are allocated. This is safer than checking dimensions after decoding.
+    let memory = crate::load_safety::system_memory_snapshot().unwrap_or(
+        crate::load_safety::MemorySnapshot {
+            total_bytes: 512 * 1024 * 1024,
+            available_bytes: 256 * 1024 * 1024,
+        },
+    );
+    let tier = memory.tier();
+    let max_dimension = crate::runtime_optimizations::texture_dimension(tier);
+    // Never raise a tiny live-memory budget to an arbitrary minimum:
+    // doing so would defeat the low-memory guard precisely when RAM is scarce.
+    let max_alloc = crate::runtime_optimizations::texture_decode_bytes(
+        memory.available_bytes,
+        tier,
+    ).clamp(1, 128 * 1024 * 1024);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(max_dimension);
+    limits.max_image_height = Some(max_dimension);
+    limits.max_alloc = Some(max_alloc);
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
+    reader.limits(limits);
+    let img = reader
+        .decode()
         .map_err(|e| format!("texture: {format:?} decode failed: {e}"))?
         .into_rgba8();
-    Ok(Rgba {
-        width: img.width(),
-        height: img.height(),
-        pixels: img.into_raw(),
-    })
+    let width = img.width();
+    let height = img.height();
+    if !crate::load_safety::texture_allowed(
+        width,
+        height,
+        crate::load_safety::TextureLimit {
+            max_dimension,
+            max_pixels: (max_alloc / 4) as u64,
+        },
+    ) {
+        return Err(format!("texture: {width}x{height} exceeds current memory budget"));
+    }
+    Ok(Rgba { width, height, pixels: img.into_raw() })
 }
 
 // ---------------------------------------------------------------------------
@@ -359,6 +390,24 @@ fn decode_dds_level(format: DdsFormat, data: &[u8], w: usize, h: usize) -> Resul
 /// decodes the first mip level.
 fn decode_dds(bytes: &[u8]) -> Result<Rgba, String> {
     let (width, height, _, format, data_off) = parse_dds_header(bytes)?;
+    let memory = crate::load_safety::system_memory_snapshot().unwrap_or(
+        crate::load_safety::MemorySnapshot {
+            total_bytes: 512 * 1024 * 1024,
+            available_bytes: 256 * 1024 * 1024,
+        },
+    );
+    let (max_dimension, max_pixels) = match memory.tier() {
+        crate::load_safety::MemoryTier::Healthy => (8192, 32_000_000),
+        crate::load_safety::MemoryTier::Constrained => (4096, 16_000_000),
+        crate::load_safety::MemoryTier::Critical => (2048, 6_000_000),
+    };
+    if !crate::load_safety::texture_allowed(
+        width,
+        height,
+        crate::load_safety::TextureLimit { max_dimension, max_pixels },
+    ) {
+        return Err(format!("dds: {width}x{height} exceeds current memory budget"));
+    }
     let data = &bytes[data_off.min(bytes.len())..];
     decode_dds_level(format, data, width as usize, height as usize).map(|pixels| Rgba {
         width,
@@ -373,7 +422,45 @@ pub fn decode_dds_mips(bytes: &[u8]) -> Result<Vec<Rgba>, String> {
         return Err("dds: missing magic".into());
     }
     let (mut w, mut h, mip_count, format, mut off) = parse_dds_header(bytes)?;
-    let mut out = Vec::with_capacity(mip_count as usize);
+    // Bound the complete mip-chain allocation before reserving the output
+    // vector or decoding any level. The regular DDS path already checks the
+    // top mip; this keeps the explicit mip-chain API safe on low-memory phones.
+    let memory = crate::load_safety::system_memory_snapshot().unwrap_or(
+        crate::load_safety::MemorySnapshot {
+            total_bytes: 512 * 1024 * 1024,
+            available_bytes: 256 * 1024 * 1024,
+        },
+    );
+    let tier = memory.tier();
+    let max_dimension = crate::runtime_optimizations::texture_dimension(tier);
+    // Keep the mip-chain budget proportional to currently available RAM.
+    let max_bytes = crate::runtime_optimizations::texture_decode_bytes(
+        memory.available_bytes,
+        tier,
+    ).clamp(1, 128 * 1024 * 1024);
+    let max_pixels = (max_bytes / 4) as u64;
+    let mut total_pixels = 0u64;
+    let mut check_w = w;
+    let mut check_h = h;
+    for _ in 0..mip_count {
+        if !crate::load_safety::texture_allowed(
+            check_w,
+            check_h,
+            crate::load_safety::TextureLimit { max_dimension, max_pixels },
+        ) {
+            return Err(format!("dds: mip chain exceeds current memory budget at {check_w}x{check_h}"));
+        }
+        let pixels = u64::from(check_w).checked_mul(u64::from(check_h))
+            .ok_or_else(|| "dds: mip chain dimensions overflow".to_string())?;
+        total_pixels = total_pixels.checked_add(pixels)
+            .ok_or_else(|| "dds: mip chain size overflow".to_string())?;
+        if total_pixels > max_pixels {
+            return Err("dds: mip chain exceeds current memory budget".into());
+        }
+        check_w = (check_w / 2).max(1);
+        check_h = (check_h / 2).max(1);
+    }
+    let mut out = Vec::with_capacity(mip_count.min(16) as usize);
     for level in 0..mip_count {
         let need = dds_level_bytes(format, w as usize, h as usize)?;
         let Some(slice) = bytes.get(off..off + need) else {
