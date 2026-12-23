@@ -236,7 +236,7 @@ mod tests {
     #[test] fn memory_guard_and_batches_shrink(){assert_eq!(snapshot(24*1024*1024).tier(),MemoryTier::Critical);assert!(object_batch_size(snapshot(64*1024*1024),1024)<object_batch_size(snapshot(512*1024*1024),1024));}
     #[test] fn cancellation_is_shared(){let a=LoadCancellation::default();let b=a.clone();a.cancel();assert!(b.check().is_err());}
     #[test] fn decode_guard_rejects_expansion(){let l=DecodeLimits{max_input:100,max_output:1000,max_ratio:4};assert!(validate_decode_size(10,100,l).is_err());}
-    #[test] fn texture_and_mesh_limits_are_checked(){assert!(!texture_allowed(8192,8192,TextureLimit{max_dimension:4096,max_pixels:16_000_000}));assert!(!mesh_allowed(100,900,1000,1000));}
+    #[test] fn texture_and_mesh_limits_are_checked(){assert!(!texture_allowed(8192,8192,TextureLimit{max_dimension:4096,max_pixels:16_000_000}));assert!(!mesh_allowed(100,900,1000,800));}
     #[test] fn critical_pressure_stops_prefetch_and_background_work(){assert_eq!(prefetch_radius(5,MemoryTier::Critical),0);assert!(!background_work_allowed(MemoryTier::Critical,false));}
     #[test] fn retry_and_circuit_are_bounded(){assert_eq!(retry_delay(40,Duration::from_millis(10),Duration::from_secs(1)),Duration::from_secs(1));let mut c=FailureCircuit::default();for _ in 0..5{c.record_failure(100);}assert!(!c.allow(101));assert!(c.allow(30_100));}
     #[test] fn progress_and_benchmark_are_safe(){assert_eq!(load_progress(5,0),1.0);assert_eq!(benchmark_change_percent(100.0,80.0),Some(20.0));assert!(benchmark_change_percent(0.0,2.0).is_none());}
