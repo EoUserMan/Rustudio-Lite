@@ -190,10 +190,12 @@ fn decode_with_image(bytes: &[u8], format: image::ImageFormat) -> Result<Rgba, S
     );
     let tier = memory.tier();
     let max_dimension = crate::runtime_optimizations::texture_dimension(tier);
+    // Never raise a tiny live-memory budget to an arbitrary minimum:
+    // doing so would defeat the low-memory guard precisely when RAM is scarce.
     let max_alloc = crate::runtime_optimizations::texture_decode_bytes(
         memory.available_bytes,
         tier,
-    ).clamp(8 * 1024 * 1024, 128 * 1024 * 1024);
+    ).clamp(1, 128 * 1024 * 1024);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(max_dimension);
     limits.max_image_height = Some(max_dimension);
@@ -431,10 +433,11 @@ pub fn decode_dds_mips(bytes: &[u8]) -> Result<Vec<Rgba>, String> {
     );
     let tier = memory.tier();
     let max_dimension = crate::runtime_optimizations::texture_dimension(tier);
+    // Keep the mip-chain budget proportional to currently available RAM.
     let max_bytes = crate::runtime_optimizations::texture_decode_bytes(
         memory.available_bytes,
         tier,
-    ).clamp(8 * 1024 * 1024, 128 * 1024 * 1024);
+    ).clamp(1, 128 * 1024 * 1024);
     let max_pixels = (max_bytes / 4) as u64;
     let mut total_pixels = 0u64;
     let mut check_w = w;
