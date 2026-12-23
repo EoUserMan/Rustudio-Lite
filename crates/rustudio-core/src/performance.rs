@@ -136,11 +136,13 @@ pub struct PlaceLoadAssessment {
 pub const PLACE_WARN_BYTES: u64 = 32 * 1024 * 1024;
 
 /// Estimates the file-size warning threshold from currently available system RAM.
-/// Keep the threshold conservative because decoded DOMs can use several times
-/// the source file size. On low-memory devices this lowers the threshold.
+/// Use 10 MiB of source-file size per GiB of currently available RAM.
+/// Decoded DOMs can consume several times the source size, so keep a low
+/// 1 MiB floor and a 128 MiB ceiling.
 pub fn place_warning_threshold(available_ram_bytes: usize) -> u64 {
-    ((available_ram_bytes as u64) / 16)
-        .clamp(16 * 1024 * 1024, 128 * 1024 * 1024)
+    let scaled = (available_ram_bytes as u128 * 10 * 1024 * 1024
+        / (1024u128 * 1024 * 1024)) as u64;
+    scaled.clamp(1 * 1024 * 1024, 128 * 1024 * 1024)
 }
 
 /// Reads MemAvailable from procfs (Android/Linux). Returns None on platforms
@@ -230,10 +232,12 @@ mod place_threshold_tests {
     use super::place_warning_threshold;
 
     #[test]
-    fn place_warning_threshold_tracks_available_ram_with_safe_bounds() {
-        assert_eq!(place_warning_threshold(256 * 1024 * 1024), 16 * 1024 * 1024);
-        assert_eq!(place_warning_threshold(1024 * 1024 * 1024), 64 * 1024 * 1024);
-        assert_eq!(place_warning_threshold(8 * 1024 * 1024 * 1024), 128 * 1024 * 1024);
+    fn place_warning_threshold_tracks_available_ram_conservatively() {
+        assert_eq!(place_warning_threshold(256 * 1024 * 1024), 2_621_440);
+        assert_eq!(place_warning_threshold(1024 * 1024 * 1024), 10 * 1024 * 1024);
+        assert_eq!(place_warning_threshold(8 * 1024 * 1024 * 1024), 80 * 1024 * 1024);
+        assert_eq!(place_warning_threshold(0), 1 * 1024 * 1024);
+        assert_eq!(place_warning_threshold(32 * 1024 * 1024 * 1024), 128 * 1024 * 1024);
     }
 }
 
