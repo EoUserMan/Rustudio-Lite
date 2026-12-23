@@ -6820,6 +6820,7 @@ impl RustudioApp {
             let mut open = true;
             let mut choice = 0u8; // 1 = continue, 2 = cancel
             egui::Window::new("Aviso")
+                .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
                 .collapsible(false)
                 .resizable(false)
                 .open(&mut open)
