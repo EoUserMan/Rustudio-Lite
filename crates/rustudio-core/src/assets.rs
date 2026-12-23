@@ -4921,6 +4921,11 @@ fn next_adaptive_upload_budget(current: usize, base: usize, upload_ms: f32, uplo
     }
 }
 
+fn memory_limited_upload_budget(configured: usize, available: usize, tier: crate::load_safety::MemoryTier) -> usize {
+    let adaptive = crate::runtime_optimizations::upload_bytes_per_frame(available, tier);
+    configured.min(adaptive)
+}
+
 fn upload_budget_bytes() -> usize {
     static B: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     let configured = *B.get_or_init(|| {
@@ -4930,6 +4935,16 @@ fn upload_budget_bytes() -> usize {
             None => default_upload_budget_bytes(),
         }
     });
+    // Apply the live RAM policy on every frame-budget read, rather than
+    // relying only on Android's coarse low-memory callback.
+    let configured = match crate::load_safety::system_memory_snapshot() {
+        Some(snapshot) => memory_limited_upload_budget(
+            configured,
+            snapshot.available_bytes,
+            snapshot.tier(),
+        ),
+        None => configured,
+    };
     // A user override may raise the normal budget, but never bypass the
     // emergency cap while Android reports low available memory.
     #[cfg(target_os = "android")]
@@ -6586,6 +6601,18 @@ pub fn composite_over(under: Option<&Rgba>, over: Option<&Rgba>) -> Option<Rgba>
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn live_memory_caps_upload_budget_below_platform_ceiling() {
+        use crate::load_safety::MemoryTier;
+        let healthy = memory_limited_upload_budget(8 << 20, 1024 << 20, MemoryTier::Healthy);
+        let constrained = memory_limited_upload_budget(8 << 20, 128 << 20, MemoryTier::Constrained);
+        let critical = memory_limited_upload_budget(8 << 20, 32 << 20, MemoryTier::Critical);
+        assert!(healthy <= 8 << 20);
+        assert!(constrained < healthy);
+        assert!(critical < constrained);
+        assert_eq!(memory_limited_upload_budget(0, 128 << 20, MemoryTier::Healthy), 0);
+    }
+
     #[test]
     fn adaptive_upload_budget_reduces_on_slow_frames_and_recovers_slowly() {
         let base = 8 << 20;
