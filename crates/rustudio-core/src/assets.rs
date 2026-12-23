@@ -5415,10 +5415,12 @@ impl TextureCache {
     }
 
     fn current_upload_budget_bytes(&self) -> usize {
+        // poll_decoded refreshes this once per render frame. Avoid reading
+        // /proc/meminfo from every texture's upload admission check.
         if self.adaptive_upload_budget_bytes == 0 {
             upload_budget_bytes()
         } else {
-            self.adaptive_upload_budget_bytes.min(upload_budget_bytes())
+            self.adaptive_upload_budget_bytes
         }
     }
 
