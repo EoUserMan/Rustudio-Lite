@@ -199,7 +199,7 @@ pub fn confirmed_place_load_plan(
 /// Named optimization catalogue. Each entry describes a concrete policy
 /// exposed by the shared controller; subsystem owners wire the returned
 /// budgets into their respective queues and render passes.
-pub const OPTIMIZATIONS: [&str; 55] = [
+pub const OPTIMIZATIONS: [&str; 85] = [
 "Stutter Killer: frame-time hysteresis and bounded work batches",
 "Predictive Asset Loading: distance and visibility prioritized prefetch",
 "Smart Memory Manager: RAM-derived residency budget",
@@ -224,6 +224,36 @@ pub const OPTIMIZATIONS: [&str; 55] = [
 "Streaming backlog guard","CPU/GPU pressure separation","Frame target configurability",
 "Per-device resource profile","No-allocation frame controller","Deterministic policy decisions",
 "Safe disabled-mode resolution reset","User quality choice preservation","Graceful pressure recovery",
+"Peak DOM memory admission guard",
+"Compatibility decoder copy ceiling",
+"Fixed-size file signature probe",
+"Headroom-aware parser read buffer",
+"XML repair allocation ceiling",
+"Adaptive parser slice size",
+"Parser cooperative yield interval",
+"Memory-bounded asset closure queue",
+"Interactive optional-asset suppression",
+"Tier-aware transient asset retry",
+"Exponential retry backoff ceiling",
+"Pressure-based decoded-cache trimming",
+"Referenced and visible asset retention",
+"Bounded texture decoder concurrency",
+"Pre-decode texture byte budget",
+"Memory-tier texture dimension cap",
+"Adaptive texture preview resolution",
+"Per-frame GPU upload byte ceiling",
+"Pre-parse mesh source size guard",
+"Memory-tier mesh vertex ceiling",
+"Bounded mesh upload submissions",
+"Adaptive speculative prefetch concurrency",
+"Memory-tier prefetch distance",
+"Speculative prefetch byte ceiling",
+"Background job admission during loading",
+"Thermal optional-effect scaling",
+"Frame-time proportional work budget",
+"Low-headroom heap trim trigger",
+"Adaptive diagnostic sampling interval",
+"Frame-bounded cleanup workload",
 ];
 
 
@@ -272,7 +302,7 @@ mod tests {
   assert_eq!(critical.background_jobs,0);
   assert!(critical.particle_limit_percent<normal.particle_limit_percent);
  }
- #[test] fn heavy_place_requires_confirmation_and_chunks_after_acceptance() {
+ #[test] fn heavy_place_requires_confirmation_and_returns_a_bounded_load_plan() {
   let a=assess_place_load(200*1024*1024,80_000);
   assert!(a.requires_chunked_confirmation);
   assert!(confirmed_place_load_plan(a,false,4*1024*1024*1024).is_none());
