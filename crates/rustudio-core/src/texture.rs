@@ -420,7 +420,44 @@ pub fn decode_dds_mips(bytes: &[u8]) -> Result<Vec<Rgba>, String> {
         return Err("dds: missing magic".into());
     }
     let (mut w, mut h, mip_count, format, mut off) = parse_dds_header(bytes)?;
-    let mut out = Vec::with_capacity(mip_count as usize);
+    // Bound the complete mip-chain allocation before reserving the output
+    // vector or decoding any level. The regular DDS path already checks the
+    // top mip; this keeps the explicit mip-chain API safe on low-memory phones.
+    let memory = crate::load_safety::system_memory_snapshot().unwrap_or(
+        crate::load_safety::MemorySnapshot {
+            total_bytes: 512 * 1024 * 1024,
+            available_bytes: 256 * 1024 * 1024,
+        },
+    );
+    let tier = memory.tier();
+    let max_dimension = crate::runtime_optimizations::texture_dimension(tier);
+    let max_bytes = crate::runtime_optimizations::texture_decode_bytes(
+        memory.available_bytes,
+        tier,
+    ).clamp(8 * 1024 * 1024, 128 * 1024 * 1024);
+    let max_pixels = (max_bytes / 4) as u64;
+    let mut total_pixels = 0u64;
+    let mut check_w = w;
+    let mut check_h = h;
+    for _ in 0..mip_count {
+        if !crate::load_safety::texture_allowed(
+            check_w,
+            check_h,
+            crate::load_safety::TextureLimit { max_dimension, max_pixels },
+        ) {
+            return Err(format!("dds: mip chain exceeds current memory budget at {check_w}x{check_h}"));
+        }
+        let pixels = u64::from(check_w).checked_mul(u64::from(check_h))
+            .ok_or_else(|| "dds: mip chain dimensions overflow".to_string())?;
+        total_pixels = total_pixels.checked_add(pixels)
+            .ok_or_else(|| "dds: mip chain size overflow".to_string())?;
+        if total_pixels > max_pixels {
+            return Err("dds: mip chain exceeds current memory budget".into());
+        }
+        check_w = (check_w / 2).max(1);
+        check_h = (check_h / 2).max(1);
+    }
+    let mut out = Vec::with_capacity(mip_count.min(16) as usize);
     for level in 0..mip_count {
         let need = dds_level_bytes(format, w as usize, h as usize)?;
         let Some(slice) = bytes.get(off..off + need) else {
