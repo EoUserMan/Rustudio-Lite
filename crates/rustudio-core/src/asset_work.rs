@@ -21,12 +21,10 @@ fn queued_asset_jobs() -> usize {
     // heuristics as a fallback on platforms without a memory snapshot.
     if cfg!(any(target_os = "ios", target_os = "android")) {
         match crate::load_safety::system_memory_snapshot().map(|s| s.tier()) {
-            Some(crate::load_safety::MemoryTier::Critical) => 1,
-            Some(crate::load_safety::MemoryTier::Constrained) => 2,
-            Some(crate::load_safety::MemoryTier::Healthy) => 6,
+            Some(tier) => crate::runtime_optimizations::asset_queue_capacity(tier),
             None if cfg!(target_os = "android") && crate::platform::low_memory() => 1,
             None if cfg!(target_os = "android") && crate::platform::android_is_low_end() => 3,
-            None => 6,
+            None => 8,
         }
     } else {
         64
