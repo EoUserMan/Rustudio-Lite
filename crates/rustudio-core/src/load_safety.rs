@@ -11,6 +11,24 @@ pub enum MemoryTier { Healthy, Constrained, Critical }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MemorySnapshot { pub total_bytes: usize, pub available_bytes: usize }
+/// Reads Android/Linux memory totals for runtime policy selection.
+/// Returns None when procfs is unavailable so callers can keep their existing fallback.
+pub fn system_memory_snapshot() -> Option<MemorySnapshot> {
+    let contents = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let mut total = None;
+    let mut available = None;
+    for line in contents.lines() {
+        let mut fields = line.split_whitespace();
+        match fields.next()? {
+            "MemTotal:" => total = fields.next()?.parse::<usize>().ok()?.checked_mul(1024),
+            "MemAvailable:" => available = fields.next()?.parse::<usize>().ok()?.checked_mul(1024),
+            _ => {}
+        }
+        if total.is_some() && available.is_some() { break; }
+    }
+    Some(MemorySnapshot { total_bytes: total?, available_bytes: available? }.sanitized())
+}
+
 impl MemorySnapshot {
     pub fn sanitized(self) -> Self {
         Self { total_bytes: self.total_bytes.max(1), available_bytes: self.available_bytes.min(self.total_bytes) }
