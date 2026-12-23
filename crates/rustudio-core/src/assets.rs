@@ -4990,7 +4990,7 @@ pub struct LoadedTexture {
 /// Released pixels kept around for the next composite that shares them.
 const LOOSE_PIXELS_BYTES: usize = 192 << 20;
 
-fn loose_pixels_limit() -> usize {
+fn loose_pixels_platform_limit() -> usize {
     #[cfg(target_arch = "wasm32")]
     if crate::rustudio_settings::mobile_ui() {
         return 8 << 20;
@@ -5008,6 +5008,24 @@ fn loose_pixels_limit() -> usize {
     }
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     LOOSE_PIXELS_BYTES
+}
+
+fn loose_pixels_limit_for(platform_limit: usize, available: usize, tier: crate::load_safety::MemoryTier) -> usize {
+    let pct = match tier {
+        crate::load_safety::MemoryTier::Healthy => 2,
+        crate::load_safety::MemoryTier::Constrained => 1,
+        crate::load_safety::MemoryTier::Critical => 0,
+    };
+    let dynamic = available.saturating_mul(pct) / 100;
+    platform_limit.min(dynamic)
+}
+
+fn loose_pixels_limit() -> usize {
+    let platform_limit = loose_pixels_platform_limit();
+    match crate::load_safety::system_memory_snapshot() {
+        Some(snapshot) => loose_pixels_limit_for(platform_limit, snapshot.available_bytes, snapshot.tier()),
+        None => platform_limit,
+    }
 }
 
 /// Separate native-resolution PBR maps for a SurfaceAppearance (NormalMap,
@@ -6611,6 +6629,18 @@ mod tests {
         assert!(constrained < healthy);
         assert!(critical < constrained);
         assert_eq!(memory_limited_upload_budget(0, 128 << 20, MemoryTier::Healthy), 0);
+    }
+
+    #[test]
+    fn loose_pixel_cache_shrinks_with_live_memory_pressure() {
+        use crate::load_safety::MemoryTier;
+        let healthy = loose_pixels_limit_for(12 << 20, 1024 << 20, MemoryTier::Healthy);
+        let constrained = loose_pixels_limit_for(12 << 20, 128 << 20, MemoryTier::Constrained);
+        let critical = loose_pixels_limit_for(12 << 20, 32 << 20, MemoryTier::Critical);
+        assert!(healthy <= 12 << 20);
+        assert!(constrained < healthy);
+        assert_eq!(critical, 0);
+        assert_eq!(loose_pixels_limit_for(4 << 20, 1024 << 20, MemoryTier::Healthy), 4 << 20);
     }
 
     #[test]
