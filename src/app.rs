@@ -6815,7 +6815,7 @@ impl RustudioApp {
         }
         let ed = &mut self.ed;
 
-        // Heavy place preflight: explicit opt-in before starting the streamed reader.
+        // Heavy place preflight: explicit opt-in before decoding; the DOM is still built as a whole.
         if let Some((path, bytes)) = ed.pending_heavy_place.clone() {
             let mut open = true;
             let mut choice = 0u8; // 1 = continue, 2 = cancel
@@ -6826,12 +6826,12 @@ impl RustudioApp {
                 .open(&mut open)
                 .show(&ctx, |ui| {
                     ui.label(format!(
-                        "Essa Place/File e muito pesada ({} MB). Deseja continuar carregando em partes?",
+                        "Essa Place/File e muito pesada ({} MB). O carregamento ainda cria a Place inteira na memória; a proteção pode bloquear a abertura se faltar RAM. Deseja tentar?",
                         bytes / (1024 * 1024)
                     ));
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        if ui.button("Continuar em partes").clicked() { choice = 1; }
+                        if ui.button("Tentar abrir").clicked() { choice = 1; }
                         if ui.button("Cancelar").clicked() { choice = 2; }
                     });
                 });
