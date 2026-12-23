@@ -132,7 +132,25 @@ pub struct PlaceLoadAssessment {
     pub estimated_work_units: u64,
     pub requires_chunked_confirmation: bool,
 }
-pub const PLACE_WARN_BYTES: u64 = 128 * 1024 * 1024;
+/// Fallback used when the OS does not expose available RAM.
+pub const PLACE_WARN_BYTES: u64 = 32 * 1024 * 1024;
+
+/// Estimates the file-size warning threshold from currently available system RAM.
+/// Keep the threshold conservative because decoded DOMs can use several times
+/// the source file size. On low-memory devices this lowers the threshold.
+pub fn place_warning_threshold(available_ram_bytes: usize) -> u64 {
+    ((available_ram_bytes as u64) / 16)
+        .clamp(16 * 1024 * 1024, 128 * 1024 * 1024)
+}
+
+/// Reads MemAvailable from procfs (Android/Linux). Returns None on platforms
+/// where this OS metric is not exposed through procfs.
+pub fn available_system_memory_bytes() -> Option<usize> {
+    let contents = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let line = contents.lines().find(|line| line.starts_with("MemAvailable:"))?;
+    let kib = line.split_whitespace().nth(1)?.parse::<usize>().ok()?;
+    kib.checked_mul(1024)
+}
 pub const PLACE_WARN_INSTANCES: u64 = 150_000;
 
 /// Estimates loading pressure without reading or allocating the file contents.
@@ -205,6 +223,19 @@ pub const OPTIMIZATIONS: [&str; 55] = [
 "Per-device resource profile","No-allocation frame controller","Deterministic policy decisions",
 "Safe disabled-mode resolution reset","User quality choice preservation","Graceful pressure recovery",
 ];
+
+
+#[cfg(test)]
+mod place_threshold_tests {
+    use super::place_warning_threshold;
+
+    #[test]
+    fn place_warning_threshold_tracks_available_ram_with_safe_bounds() {
+        assert_eq!(place_warning_threshold(256 * 1024 * 1024), 16 * 1024 * 1024);
+        assert_eq!(place_warning_threshold(1024 * 1024 * 1024), 64 * 1024 * 1024);
+        assert_eq!(place_warning_threshold(8 * 1024 * 1024 * 1024), 128 * 1024 * 1024);
+    }
+}
 
 #[cfg(test)]
 mod tests {
