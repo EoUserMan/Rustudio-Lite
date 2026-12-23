@@ -123,6 +123,59 @@ impl DynamicResolution {
     pub fn scale(&self)->f32 {self.scale}
 }
 
+/// Preflight result for opening a place/file. Large inputs must ask before
+/// selecting chunked loading; small inputs retain the fast whole-load path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlaceLoadAssessment {
+    pub file_bytes: u64,
+    pub instance_count: u64,
+    pub estimated_work_units: u64,
+    pub requires_chunked_confirmation: bool,
+}
+pub const PLACE_WARN_BYTES: u64 = 128 * 1024 * 1024;
+pub const PLACE_WARN_INSTANCES: u64 = 150_000;
+
+/// Estimates loading pressure without reading or allocating the file contents.
+pub fn assess_place_load(file_bytes: u64, instance_count: u64) -> PlaceLoadAssessment {
+    let bytes_work = file_bytes.saturating_add(64 * 1024 - 1) / (64 * 1024);
+    let estimated_work_units = bytes_work.max(instance_count);
+    PlaceLoadAssessment {
+        file_bytes,
+        instance_count,
+        estimated_work_units,
+        requires_chunked_confirmation: file_bytes >= PLACE_WARN_BYTES
+            || instance_count >= PLACE_WARN_INSTANCES,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlaceLoadMode { Whole, Chunked }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlaceLoadPlan {
+    pub mode: PlaceLoadMode,
+    pub batch_instances: usize,
+    pub pause_between_batches: bool,
+}
+
+/// The caller invokes this only after the warning dialog has been answered.
+/// A declined prompt should cancel opening rather than call this function.
+pub fn confirmed_place_load_plan(
+    assessment: PlaceLoadAssessment,
+    accepted_chunked: bool,
+    available_ram_bytes: usize,
+) -> Option<PlaceLoadPlan> {
+    if assessment.requires_chunked_confirmation && !accepted_chunked {
+        return None;
+    }
+    if !assessment.requires_chunked_confirmation {
+        return Some(PlaceLoadPlan { mode: PlaceLoadMode::Whole, batch_instances: usize::MAX, pause_between_batches: false });
+    }
+    let ram = available_ram_bytes.max(512 * 1024 * 1024);
+    let batch = (ram / (1024 * 1024) * 128).clamp(2_000, 20_000);
+    Some(PlaceLoadPlan { mode: PlaceLoadMode::Chunked, batch_instances: batch, pause_between_batches: true })
+}
+
 /// Named optimization catalogue. Each entry describes a concrete policy
 /// exposed by the shared controller; subsystem owners wire the returned
 /// budgets into their respective queues and render passes.
@@ -183,6 +236,21 @@ mod tests {
   assert_eq!(critical.upload_bytes_per_frame,0);
   assert_eq!(critical.background_jobs,0);
   assert!(critical.particle_limit_percent<normal.particle_limit_percent);
+ }
+ #[test] fn heavy_place_requires_confirmation_and_chunks_after_acceptance() {
+  let a=assess_place_load(200*1024*1024,80_000);
+  assert!(a.requires_chunked_confirmation);
+  assert!(confirmed_place_load_plan(a,false,4*1024*1024*1024).is_none());
+  let p=confirmed_place_load_plan(a,true,4*1024*1024*1024).unwrap();
+  assert_eq!(p.mode,PlaceLoadMode::Chunked);
+  assert!(p.batch_instances>0 && p.batch_instances<usize::MAX);
+  assert!(p.pause_between_batches);
+ }
+ #[test] fn small_place_keeps_whole_load_path() {
+  let a=assess_place_load(12*1024*1024,8_000);
+  assert!(!a.requires_chunked_confirmation);
+  let p=confirmed_place_load_plan(a,false,4*1024*1024*1024).unwrap();
+  assert_eq!(p.mode,PlaceLoadMode::Whole);
  }
  #[test] fn catalogue_contains_fifty_plus_distinct_policies() {
   assert!(OPTIMIZATIONS.len()>=50);
