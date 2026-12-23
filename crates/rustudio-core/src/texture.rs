@@ -188,11 +188,12 @@ fn decode_with_image(bytes: &[u8], format: image::ImageFormat) -> Result<Rgba, S
             available_bytes: 256 * 1024 * 1024,
         },
     );
-    let (max_dimension, max_alloc) = match memory.tier() {
-        crate::load_safety::MemoryTier::Healthy => (8192, 128 * 1024 * 1024),
-        crate::load_safety::MemoryTier::Constrained => (4096, 64 * 1024 * 1024),
-        crate::load_safety::MemoryTier::Critical => (2048, 24 * 1024 * 1024),
-    };
+    let tier = memory.tier();
+    let max_dimension = crate::runtime_optimizations::texture_dimension(tier);
+    let max_alloc = crate::runtime_optimizations::texture_decode_bytes(
+        memory.available_bytes,
+        tier,
+    ).clamp(8 * 1024 * 1024, 128 * 1024 * 1024);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(max_dimension);
     limits.max_image_height = Some(max_dimension);
