@@ -3851,6 +3851,23 @@ impl Document {
         let is_xml = (probe_head.starts_with(b"<roblox") && !is_plain_binary)
             || probe_head.starts_with(b"<?xml");
 
+        // Pick read buffers from live RAM headroom. This does not make the DOM
+        // incremental, but avoids oversized I/O buffers on constrained phones.
+        let memory = crate::load_safety::system_memory_snapshot().unwrap_or_else(|| {
+            let available = crate::performance::available_system_memory_bytes().unwrap_or(64 * 1024 * 1024);
+            crate::load_safety::MemorySnapshot {
+                total_bytes: available.saturating_mul(2).max(1),
+                available_bytes: available,
+            }
+        });
+        let memory_tier = memory.tier();
+        let read_capacity = crate::load_safety::read_buffer_bytes(memory);
+        crate::load_trace::mark(&format!(
+            "load memory policy: tier={memory_tier:?}, available={} MiB, read_buffer={} KiB",
+            memory.available_bytes / (1024 * 1024),
+            read_capacity / 1024
+        ));
+
         // Both ordinary binary and well-formed XML files are decoded directly
         // from a buffered reader. This avoids keeping a second full copy of a
         // large place/model file in memory while the DOM is being constructed.
@@ -3861,7 +3878,7 @@ impl Document {
             if !has_signature_chunks {
                 crate::load_trace::mark(&format!("file read streaming binary ({:.1} MB)", file_len as f64 / 1e6));
                 log::info!(target: "rustudio::load", "Binary streaming decode started");
-                let decoded = decode_binary_reader(BufReader::new(file));
+                let decoded = decode_binary_reader(BufReader::with_capacity(read_capacity, file));
                 match &decoded {
                     Ok(_) => log::info!(target: "rustudio::load", "Binary streaming decode completed"),
                     Err(error) => log::error!(target: "rustudio::load", "Binary streaming decode failed: {error}"),
@@ -3872,7 +3889,7 @@ impl Document {
             crate::load_trace::mark(&format!("file read streaming XML ({:.1} MB)", file_len as f64 / 1e6));
             log::info!(target: "rustudio::load", "XML streaming decode started");
             match rbx_xml::from_reader(
-                BufReader::new(file),
+                BufReader::with_capacity(read_capacity, file),
                 rbx_xml::DecodeOptions::new().reflection_database(db()),
             ) {
                 Ok(mut dom) => {
