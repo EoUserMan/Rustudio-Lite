@@ -436,6 +436,10 @@ pub struct Editor {
     pub project: Option<crate::project_sync::ProjectState>,
     /// A folder with several project files: (folder, the files) to choose from.
     pub project_choice: Option<(PathBuf, Vec<PathBuf>)>,
+    /// Large local place awaiting the user's choice between streaming and canceling.
+    pub pending_heavy_place: Option<(PathBuf, u64)>,
+    /// One-shot bypass set only after the user confirms chunked loading.
+    pub accept_chunked_next_open: bool,
     /// File > Save as Project Folder… / Project Settings… (src/project_ui.rs).
     pub project_export: Option<crate::project_ui::ExportDialog>,
     pub project_settings: Option<crate::project_ui::SettingsDialog>,
@@ -958,6 +962,8 @@ impl RustudioApp {
             last_work_ms: 0.0,
             project: None,
             project_choice: None,
+            pending_heavy_place: None,
+            accept_chunked_next_open: false,
             project_export: None,
             project_settings: None,
             plugin_store: crate::plugin_store::manager::PluginManager::new(
@@ -1727,6 +1733,22 @@ impl Editor {
     }
 
     pub fn open_path(&mut self, path: PathBuf) {
+        // Large files are detected before the decoder allocates the document.
+        // The decoder already uses buffered streaming readers for ordinary binary/XML.
+        if !self.accept_chunked_next_open {
+            if let Ok(meta) = std::fs::metadata(&path) {
+                let bytes = meta.len();
+                if bytes >= rustudio_core::performance::PLACE_WARN_BYTES
+                    && Document::kind_for(&path).is_some()
+                {
+                    self.pending_heavy_place = Some((path, bytes));
+                    return;
+                }
+            }
+        } else {
+            self.accept_chunked_next_open = false;
+        }
+
         // File > Recent remembers what a person opens (not test runs).
         let harness = self.harness.run.screenshot.is_some()
             || self.harness.selftest.is_some()
@@ -6791,6 +6813,35 @@ impl RustudioApp {
             return;
         }
         let ed = &mut self.ed;
+
+        // Heavy place preflight: explicit opt-in before starting the streamed reader.
+        if let Some((path, bytes)) = ed.pending_heavy_place.clone() {
+            let mut open = true;
+            let mut choice = 0u8; // 1 = continue, 2 = cancel
+            egui::Window::new("Aviso")
+                .collapsible(false)
+                .resizable(false)
+                .open(&mut open)
+                .show(&ctx, |ui| {
+                    ui.label(format!(
+                        "Essa Place/File e muito pesada ({} MB). Deseja continuar carregando em partes?",
+                        bytes / (1024 * 1024)
+                    ));
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Continuar em partes").clicked() { choice = 1; }
+                        if ui.button("Cancelar").clicked() { choice = 2; }
+                    });
+                });
+            if choice == 1 {
+                ed.pending_heavy_place = None;
+                ed.accept_chunked_next_open = true;
+                ed.open_path(path);
+            } else if choice == 2 || !open {
+                ed.pending_heavy_place = None;
+                ed.info("Carregamento cancelado pelo usuário.");
+            }
+        }
         // A folder with several project files: which one to open.
         if let Some((dir, files)) = ed.project_choice.clone() {
             let mut pick = None;
