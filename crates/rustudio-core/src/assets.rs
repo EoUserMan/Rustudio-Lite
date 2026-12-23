@@ -1233,9 +1233,7 @@ pub const MAX_PRELOAD_DOWNLOADS: usize = 8;
 /// visible assets retain priority and their existing queue capacity.
 fn preload_download_limit() -> usize {
     match crate::load_safety::system_memory_snapshot().map(|s| s.tier()) {
-        Some(crate::load_safety::MemoryTier::Critical) => 1,
-        Some(crate::load_safety::MemoryTier::Constrained) => 2,
-        Some(crate::load_safety::MemoryTier::Healthy) => MAX_PRELOAD_DOWNLOADS,
+        Some(tier) => crate::runtime_optimizations::prefetch_jobs(tier),
         None => MAX_PRELOAD_DOWNLOADS,
     }
 }
